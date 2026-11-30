@@ -142,6 +142,9 @@ const (
 	ServerIPv6ModeOff    = ""
 	ServerIPv6ModeAuto   = "auto"
 	ServerIPv6ModeCustom = "custom"
+
+	FirewallModeObserve = "observe"
+	FirewallModeManaged = "managed"
 )
 
 // Server is one VPS, i.e. one Agent.
@@ -226,6 +229,14 @@ type Server struct {
 	// from an IP address to the panel domain visible and verifiable in the UI.
 	AgentURL string `gorm:"size:512" json:"agent_url"`
 
+	// Host firewall state reported by the Agent and panel-side management settings.
+	FirewallState    string `gorm:"size:16;default:''" json:"firewall_state"`
+	FirewallBackend  string `gorm:"size:16;default:''" json:"firewall_backend"`
+	FirewallActive   bool   `json:"firewall_active"`
+	FirewallConflict string `gorm:"size:255;default:''" json:"firewall_conflict"`
+	FirewallMode     string `gorm:"size:16;default:'observe'" json:"firewall_mode"`
+	FirewallAutoSync bool   `gorm:"not null;default:false" json:"firewall_auto_sync"`
+
 	Inbounds []Inbound     `gorm:"constraint:OnDelete:CASCADE" json:"inbounds,omitempty"`
 	Forwards []PortForward `gorm:"constraint:OnDelete:CASCADE" json:"forwards,omitempty"`
 
@@ -239,6 +250,15 @@ func (s *Server) EffectiveConfigMode() string {
 		return ConfigModeRaw
 	}
 	return ConfigModeManaged
+}
+
+// EffectiveFirewallMode returns "managed" when explicitly configured, and
+// "observe" otherwise so existing or unconfigured nodes stay read-only.
+func (s *Server) EffectiveFirewallMode() string {
+	if s != nil && s.FirewallMode == FirewallModeManaged {
+		return FirewallModeManaged
+	}
+	return FirewallModeObserve
 }
 
 // InboundType is a supported server-side protocol.
