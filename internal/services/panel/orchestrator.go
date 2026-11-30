@@ -23,11 +23,12 @@ import (
 
 // Orchestrator builds server configs from the database and pushes them to agents.
 type Orchestrator struct {
-	db     *gorm.DB
-	hub    *Hub
-	locks  *keyedMutex[uint]
-	ctx    context.Context
-	cancel context.CancelFunc
+	db            *gorm.DB
+	hub           *Hub
+	locks         *keyedMutex[uint]
+	firewallLocks *keyedMutex[uint]
+	ctx           context.Context
+	cancel        context.CancelFunc
 
 	asyncMu      sync.Mutex
 	asyncClosed  bool
@@ -58,7 +59,7 @@ type ConfigApplyResult struct {
 func NewOrchestrator(db *gorm.DB, hub *Hub) *Orchestrator {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Orchestrator{
-		db: db, hub: hub, locks: newKeyedMutex[uint](),
+		db: db, hub: hub, locks: newKeyedMutex[uint](), firewallLocks: newKeyedMutex[uint](),
 		ctx: ctx, cancel: cancel,
 		asyncRunning: make(map[uint]bool), asyncPending: make(map[uint]bool),
 	}
@@ -269,6 +270,9 @@ func (o *Orchestrator) ApplyDesiredConfig(ctx context.Context, serverID uint) Co
 	}
 	err := o.PushConfigWithTimeout(applyCtx, serverID, 55*time.Second)
 	if err == nil {
+		if warn := o.syncFirewallAfterConfigApply(ctx, serverID); warn != "" && targets.ApplyError == "" {
+			targets.ApplyError = warn
+		}
 		return targets
 	}
 	if errors.Is(err, ErrAgentOffline) {
@@ -326,8 +330,12 @@ func (o *Orchestrator) pushConfigUnlocked(ctx context.Context, serverID uint) er
 // a half-saved edit.
 func (o *Orchestrator) ApplyRawConfig(ctx context.Context, serverID uint, raw []byte) (protocol.CommandResultEvt, error) {
 	unlock := o.lockServer(serverID)
-	defer unlock()
-	return o.applyRawConfigUnlocked(ctx, serverID, raw)
+	res, err := o.applyRawConfigUnlocked(ctx, serverID, raw)
+	unlock()
+	if err == nil {
+		_ = o.syncFirewallAfterConfigApply(ctx, serverID)
+	}
+	return res, err
 }
 
 // applyRawConfigUnlocked applies and persists raw JSON while the caller owns
@@ -362,16 +370,17 @@ func (o *Orchestrator) applyRawConfigUnlocked(ctx context.Context, serverID uint
 // restored if the Agent rejects or cannot receive it.
 func (o *Orchestrator) SwitchToManagedConfig(ctx context.Context, serverID uint) error {
 	unlock := o.lockServer(serverID)
-	defer unlock()
 
 	var old model.Server
 	if err := o.db.Select("id", "config_mode", "raw_config", "config_initialized").First(&old, serverID).Error; err != nil {
+		unlock()
 		return err
 	}
 	if err := o.db.Model(&model.Server{}).Where("id = ?", serverID).Updates(map[string]any{
 		"config_mode":        model.ConfigModeManaged,
 		"config_initialized": true,
 	}).Error; err != nil {
+		unlock()
 		return err
 	}
 	if err := o.pushConfigUnlocked(ctx, serverID); err != nil {
@@ -379,10 +388,14 @@ func (o *Orchestrator) SwitchToManagedConfig(ctx context.Context, serverID uint)
 			"config_mode":        old.ConfigMode,
 			"config_initialized": old.ConfigInitialized,
 		}).Error; rollbackErr != nil {
+			unlock()
 			return fmt.Errorf("push managed config: %v; restore config mode: %w", err, rollbackErr)
 		}
+		unlock()
 		return err
 	}
+	unlock()
+	_ = o.syncFirewallAfterConfigApply(ctx, serverID)
 	return nil
 }
 
@@ -432,6 +445,9 @@ func (o *Orchestrator) PushConfigAsync(serverID uint) {
 					}
 				}
 			}
+			if err == nil && baseCtx.Err() == nil {
+				_ = o.syncFirewallAfterConfigApply(baseCtx, serverID)
+			}
 			if err != nil && !errors.Is(err, ErrAgentOffline) && baseCtx.Err() == nil {
 				log.Printf("orchestrator: push config to server %d exhausted retries: %v", serverID, err)
 			}
@@ -440,6 +456,59 @@ func (o *Orchestrator) PushConfigAsync(serverID uint) {
 			}
 		}
 	}()
+}
+
+// syncFirewallAfterConfigApply reconciles panel-managed firewall ports after
+// a sing-box config push succeeds. It runs outside the config lock and never
+// rolls back an already-applied sing-box config on firewall sync failure.
+func (o *Orchestrator) syncFirewallAfterConfigApply(ctx context.Context, serverID uint) string {
+	if o == nil || o.db == nil || o.hub == nil {
+		return ""
+	}
+	unlock := func() {}
+	if o.firewallLocks != nil {
+		unlock = o.firewallLocks.lock(serverID)
+	}
+	defer unlock()
+
+	var srv model.Server
+	if err := o.db.First(&srv, serverID).Error; err != nil {
+		return ""
+	}
+	if srv.EffectiveFirewallMode() != model.FirewallModeManaged ||
+		!srv.FirewallAutoSync ||
+		srv.FirewallState != string(protocol.FirewallStateActive) {
+		return ""
+	}
+	ports, err := deriveServerFirewallPorts(o.db, &srv)
+	if err != nil {
+		log.Printf("orchestrator: derive firewall ports for server %d: %v", serverID, err)
+		return "配置已下发，但防火墙端口推导失败: " + err.Error()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	res, err := o.hub.SendCommand(syncCtx, serverID, protocol.CmdFirewallSyncPorts, protocol.FirewallSyncPortsCmd{
+		Ports: ports,
+	})
+	if err != nil {
+		if errors.Is(err, ErrAgentOffline) {
+			return ""
+		}
+		log.Printf("orchestrator: firewall auto-sync for server %d failed: %v", serverID, err)
+		return "配置已下发，但防火墙端口自动同步失败: " + err.Error()
+	}
+	if len(res.Data) > 0 {
+		var mut protocol.FirewallMutationResult
+		if err := json.Unmarshal(res.Data, &mut); err == nil {
+			if saveErr := persistFirewallSummary(o.db, serverID, &mut.Snapshot.Summary); saveErr != nil {
+				log.Printf("orchestrator: persist firewall summary for server %d: %v", serverID, saveErr)
+			}
+		}
+	}
+	return ""
 }
 
 func (o *Orchestrator) finishAsyncPush(serverID uint, forceStop bool) bool {

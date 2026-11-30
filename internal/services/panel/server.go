@@ -183,6 +183,17 @@ func (a *App) routes() *gin.Engine {
 		admin.POST("/servers/:id/config-mode", a.setConfigMode)
 		admin.GET("/servers/:id/node-formats", a.serverNodeFormats)
 
+		admin.GET("/servers/:id/firewall", a.getServerFirewall)
+		admin.PUT("/servers/:id/firewall/settings", a.updateServerFirewallSettings)
+		admin.POST("/servers/:id/firewall/rules", a.createFirewallRule)
+		admin.PUT("/servers/:id/firewall/rules/:ruleID", a.updateFirewallRule)
+		admin.DELETE("/servers/:id/firewall/rules/:ruleID", a.deleteFirewallRule)
+		admin.POST("/servers/:id/firewall/sync-ports", a.syncFirewallPorts)
+		admin.POST("/servers/:id/firewall/state", a.setFirewallState)
+		admin.POST("/servers/:id/firewall/install", a.installFirewall)
+		admin.POST("/servers/:id/firewall/confirm", a.confirmFirewallTransaction)
+		admin.POST("/servers/:id/firewall/rollback", a.rollbackFirewallTransaction)
+
 		admin.GET("/servers/:id/inbounds", a.listInbounds)
 		admin.POST("/servers/:id/inbounds", a.createInbound)
 		admin.PUT("/servers/:id/inbounds/:inboundID", a.updateInbound)

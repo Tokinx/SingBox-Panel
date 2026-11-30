@@ -428,6 +428,11 @@ func (h *Hub) onRegister(ac *agentConn, e protocol.RegisterEvt) {
 	if ip6, ok := normalizedIPv6(e.PublicIPv6); ok {
 		updates["public_ipv6"] = ip6
 	}
+	if e.Firewall != nil {
+		for k, v := range firewallSummaryUpdates(e.Firewall) {
+			updates[k] = v
+		}
+	}
 	if err := h.db.Model(&model.Server{}).Where("id = ?", serverID).Updates(updates).Error; err != nil {
 		return
 	}
