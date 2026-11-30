@@ -118,12 +118,128 @@ func (d *iptablesDriver) Probe(ctx context.Context) (backendProbe, error) {
 }
 
 func parseIPTablesSaveS(out, family, bin string) (policy string, rules []protocol.FirewallRule, active bool, hasIndependent bool) {
+	return parseIPTablesSaveSWithSeeds(out, family, bin, nil)
+}
+
+func isExcludedInboundChain(chain string) bool {
+	if chain == "" {
+		return true
+	}
+	upper := strings.ToUpper(chain)
+	for _, prefix := range []string{
+		"DOCKER",
+		"F2B-",
+		"FAIL2BAN-",
+		"UFW-",
+		"TS-",
+		"TAILSCALE",
+		"CNI-",
+		"KUBE-",
+		"CALI-",
+		"CILIUM_",
+		"WEAVE-",
+		"LIBVIRT_",
+		"VIRBR",
+		"IN_PUBLIC",
+		"INPUT_DIRECT",
+	} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isIPTablesBuiltinTarget(target string) bool {
+	switch strings.ToUpper(target) {
+	case "", "ACCEPT", "DROP", "REJECT", "RETURN", "LOG", "NFLOG", "ULOG",
+		"MASQUERADE", "SNAT", "DNAT", "REDIRECT", "MARK", "CONNMARK",
+		"TCPMSS", "CT", "NOTRACK", "AUDIT", "CHECKSUM", "CLASSIFY",
+		"DSCP", "ECN", "HL", "HMARK", "IDLETIMER", "LED", "NETMAP",
+		"RATEEST", "SECMARK", "SET", "SYNPROXY", "TEE", "TOS", "TPROXY", "TTL":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractIPTablesJumpTarget(specTokens []string) string {
+	for i := 0; i < len(specTokens)-1; i++ {
+		if specTokens[i] == "-j" || specTokens[i] == "--jump" || specTokens[i] == "-g" || specTokens[i] == "--goto" {
+			return specTokens[i+1]
+		}
+	}
+	return ""
+}
+
+func isUnconditionalDropOrReject(r protocol.FirewallRule, specTokens []string) bool {
+	if r.Action != protocol.FirewallActionDeny && r.Action != protocol.FirewallActionReject {
+		return false
+	}
+	if r.Port != "" || r.Source != "" || r.Protocol != protocol.FirewallProtocolAny {
+		return false
+	}
+	for _, tok := range specTokens {
+		switch tok {
+		case "-j", "--jump", "DROP", "REJECT", "-m", "--match", "comment", "--comment", "--reject-with":
+			continue
+		default:
+			if strings.HasPrefix(tok, "-") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func parseIPTablesSaveSWithSeeds(out, family, bin string, seedInboundChains map[string]bool) (policy string, rules []protocol.FirewallRule, active bool, hasIndependent bool) {
+	lines := strings.Split(out, "\n")
+
+	// Pass 1: build jump graph starting from INPUT (plus any seeded chains) to discover
+	// user/panel-managed inbound subchains (e.g. 1PANEL_BASIC, 1PANEL_INPUT).
+	adj := make(map[string][]string)
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "-A ") {
+			continue
+		}
+		tokens := splitQuotedArgs(line)
+		if len(tokens) < 2 {
+			continue
+		}
+		chain := tokens[1]
+		target := extractIPTablesJumpTarget(tokens[2:])
+		if target != "" && !isIPTablesBuiltinTarget(target) && !isExcludedInboundChain(target) {
+			adj[chain] = append(adj[chain], target)
+		}
+	}
+
+	inboundChains := map[string]bool{"INPUT": true}
+	queue := []string{"INPUT"}
+	for ch := range seedInboundChains {
+		if ch != "" && !isExcludedInboundChain(ch) && !inboundChains[ch] {
+			inboundChains[ch] = true
+			queue = append(queue, ch)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, nxt := range adj[cur] {
+			if !inboundChains[nxt] {
+				inboundChains[nxt] = true
+				queue = append(queue, nxt)
+			}
+		}
+	}
+
+	// Pass 2: parse rules using inbound reachability and derive effective inbound policy.
 	inputRulesCount := 0
 	nonFrontendInputRules := 0
 	hasInputBlock := false
 	ruleIdx := 0
 
-	for _, rawLine := range strings.Split(out, "\n") {
+	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
@@ -150,13 +266,28 @@ func parseIPTablesSaveS(out, family, bin string) (policy string, rules []protoco
 			continue
 		}
 		ruleIdx++
-		r := parseIPTablesRuleLine(line, family, bin, ruleIdx)
+		tokens := splitQuotedArgs(line)
+		chain := ""
+		var specTokens []string
+		if len(tokens) >= 2 {
+			chain = tokens[1]
+			specTokens = tokens[2:]
+		}
+		isInbound := inboundChains[chain]
+		r := parseIPTablesRuleLine(line, family, bin, ruleIdx, isInbound)
 		rules = append(rules, r)
 
-		if r.Chain == "INPUT" {
+		if isInbound {
 			inputRulesCount++
 			if !isFrontendManagedJump(line) {
 				nonFrontendInputRules++
+			}
+			if isUnconditionalDropOrReject(r, specTokens) && (policy == "" || policy == "allow") {
+				if r.Action == protocol.FirewallActionReject {
+					policy = "reject"
+				} else {
+					policy = "deny"
+				}
 			}
 			if r.Action == protocol.FirewallActionDeny || r.Action == protocol.FirewallActionReject {
 				active = true
@@ -195,7 +326,7 @@ func hasOnlyFrontendChains(rules []protocol.FirewallRule) bool {
 	return hasUFW
 }
 
-func parseIPTablesRuleLine(line, family, bin string, idx int) protocol.FirewallRule {
+func parseIPTablesRuleLine(line, family, bin string, idx int, isInboundChain bool) protocol.FirewallRule {
 	tokens := splitQuotedArgs(line)
 	chain := ""
 	var specTokens []string
@@ -204,16 +335,13 @@ func parseIPTablesRuleLine(line, family, bin string, idx int) protocol.FirewallR
 		specTokens = tokens[2:]
 	}
 
-	dir := protocol.FirewallDirectionIn
-	switch chain {
-	case "INPUT":
+	dir := protocol.FirewallDirectionForward
+	switch {
+	case isInboundChain || chain == "INPUT":
 		dir = protocol.FirewallDirectionIn
-	case "OUTPUT":
+	case chain == "OUTPUT":
 		dir = protocol.FirewallDirectionOut
-	case "FORWARD":
-		dir = protocol.FirewallDirectionForward
-	default:
-		// Non-INPUT custom/extension chains (e.g. DOCKER, f2b-*, ufw-*) are not managed inbound port rules.
+	case chain == "FORWARD":
 		dir = protocol.FirewallDirectionForward
 	}
 
@@ -233,7 +361,7 @@ func parseIPTablesRuleLine(line, family, bin string, idx int) protocol.FirewallR
 		rule.Handle = strings.TrimPrefix(line, prefix)
 	}
 
-	complex := chain != "INPUT"
+	complex := !isInboundChain && chain != "INPUT"
 	isBaseline := false
 
 	for i := 0; i < len(specTokens); i++ {
@@ -421,19 +549,67 @@ func ipTablesChainName(dir protocol.FirewallDirection) string {
 
 func (d *iptablesDriver) appendOrInsertBeforeDrop(ctx context.Context, bin, chain string, specArgs []string) error {
 	insertPos := 0
+	subchainHasBlocking := false
+	if chain == "INPUT" {
+		if fullOut, err := d.env.run(ctx, bin, "-w", "5", "-S"); err == nil {
+			pol, _, _, _ := parseIPTablesSaveS(fullOut, "ipv4", bin)
+			subchainHasBlocking = pol == "deny" || pol == "reject"
+		}
+	}
+
 	if out, err := d.env.run(ctx, bin, "-w", "5", "-S", chain); err == nil {
 		idx := 0
+		lastBaselinePos := 0
+		firstSubchainJumpPos := 0
+		firstCatchAllDropPos := 0
+
 		for _, line := range strings.Split(out, "\n") {
 			line = strings.TrimSpace(line)
 			if !strings.HasPrefix(line, "-A "+chain+" ") {
 				continue
 			}
 			idx++
-			// If there is an unconditional catch-all DROP/REJECT at the end, insert before it.
-			if line == fmt.Sprintf("-A %s -j DROP", chain) || line == fmt.Sprintf("-A %s -j REJECT", chain) {
-				insertPos = idx
-				break
+			tokens := splitQuotedArgs(line)
+			specTokens := tokens[2:]
+
+			// Track baseline lo / conntrack / icmp rules so new rules go after them.
+			isBaselineRule := false
+			for i := 0; i < len(specTokens); i++ {
+				if (specTokens[i] == "-i" || specTokens[i] == "--in-interface") && i+1 < len(specTokens) && specTokens[i+1] == "lo" {
+					isBaselineRule = true
+					break
+				}
+				if (specTokens[i] == "--ctstate" || specTokens[i] == "--state") && i+1 < len(specTokens) {
+					up := strings.ToUpper(specTokens[i+1])
+					if strings.Contains(up, "ESTABLISHED") || strings.Contains(up, "RELATED") {
+						isBaselineRule = true
+						break
+					}
+				}
 			}
+			if isBaselineRule {
+				lastBaselinePos = idx
+			}
+
+			if line == fmt.Sprintf("-A %s -j DROP", chain) || line == fmt.Sprintf("-A %s -j REJECT", chain) {
+				if firstCatchAllDropPos == 0 {
+					firstCatchAllDropPos = idx
+				}
+			}
+			if firstSubchainJumpPos == 0 && subchainHasBlocking {
+				if target := extractIPTablesJumpTarget(specTokens); target != "" && !isIPTablesBuiltinTarget(target) && !isExcludedInboundChain(target) {
+					firstSubchainJumpPos = idx
+				}
+			}
+		}
+
+		if firstCatchAllDropPos > 0 {
+			insertPos = firstCatchAllDropPos
+		} else if firstSubchainJumpPos > 0 {
+			insertPos = firstSubchainJumpPos
+		}
+		if insertPos > 0 && lastBaselinePos >= insertPos {
+			insertPos = lastBaselinePos + 1
 		}
 	}
 
@@ -468,10 +644,13 @@ func (d *iptablesDriver) UpsertRule(ctx context.Context, existing *protocol.Fire
 			return fmt.Errorf("iptables binary %q not found", newBin)
 		}
 
-		targetChain := ipTablesChainName(spec.Direction)
+		targetChain := existing.Chain
+		if targetChain == "" || oldBin != newBin {
+			targetChain = ipTablesChainName(spec.Direction)
+		}
 		oldChain := existing.Chain
 		if oldChain == "" {
-			oldChain = targetChain
+			oldChain = ipTablesChainName(spec.Direction)
 		}
 
 		newSpecArgs, err := buildIPTablesRuleSpecArgs(spec, newBin)
@@ -491,7 +670,7 @@ func (d *iptablesDriver) UpsertRule(ctx context.Context, existing *protocol.Fire
 		if newBin == "ip6tables" {
 			newFam = "ipv6"
 		}
-		if !ipTablesContainsRule(sOut, spec, newBin, newFam) {
+		if !ipTablesContainsRule(sOut, targetChain, spec, newBin, newFam) {
 			return fmt.Errorf("%s updated rule did not appear in chain %s; keeping old rule", newBin, targetChain)
 		}
 
@@ -515,8 +694,12 @@ func (d *iptablesDriver) UpsertRule(ctx context.Context, existing *protocol.Fire
 	return nil
 }
 
-func ipTablesContainsRule(sOut string, spec protocol.FirewallRuleSpec, bin, family string) bool {
-	_, rules, _, _ := parseIPTablesSaveS(sOut, family, bin)
+func ipTablesContainsRule(sOut, chain string, spec protocol.FirewallRuleSpec, bin, family string) bool {
+	var seeds map[string]bool
+	if chain != "" {
+		seeds = map[string]bool{chain: true}
+	}
+	_, rules, _, _ := parseIPTablesSaveSWithSeeds(sOut, family, bin, seeds)
 	for _, r := range rules {
 		if r.Direction == spec.Direction &&
 			r.Action == spec.Action &&

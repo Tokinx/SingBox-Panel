@@ -766,4 +766,57 @@ describe('ServerFirewall states and workflows', () => {
     expect(screen.queryByText('ICMP')).toBeNull()
     expect(screen.queryByText('任意 (any)')).toBeNull()
   })
+
+  it('displays dual-stack IPv4/IPv6 labels, custom subchain badge, and 1Panel coexistence notice', async () => {
+    vi.mocked(getServerFirewall).mockResolvedValue(
+      makeActiveResponse({
+        snapshot: {
+          summary: {
+            state: 'active',
+            backend: 'iptables',
+            active: true,
+            can_manage: true,
+            default_inbound_policy: 'deny',
+            protected_ssh_ports: [22],
+          },
+          ruleset_hash: 'hash-1panel',
+          rules: [
+            {
+              id: 'ipt-v4-443',
+              backend: 'iptables',
+              origin: 'user',
+              direction: 'in',
+              action: 'allow',
+              protocol: 'tcp',
+              port: '443',
+              family: 'ipv4',
+              chain: '1PANEL_INPUT',
+              editable: true,
+              deletable: true,
+            },
+            {
+              id: 'ipt-v6-443',
+              backend: 'iptables',
+              origin: 'user',
+              direction: 'in',
+              action: 'allow',
+              protocol: 'tcp',
+              port: '443',
+              family: 'ipv6',
+              chain: '1PANEL_INPUT',
+              editable: true,
+              deletable: true,
+            },
+          ],
+        },
+      }),
+    )
+
+    renderFirewallStandalone()
+    expect(await screen.findByText(/iptables · 已启用/)).toBeTruthy()
+    expect(screen.getAllByText('1PANEL_INPUT')).toHaveLength(2)
+    expect(screen.getByText('任意 (IPv4)')).toBeTruthy()
+    expect(screen.getByText('任意 (IPv6)')).toBeTruthy()
+    expect(screen.getByText(/检测到 1Panel 防火墙子链/)).toBeTruthy()
+  })
 })

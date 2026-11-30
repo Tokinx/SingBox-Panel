@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -882,4 +883,293 @@ func TestPortRuleScopingAndStateNewParsing(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestIPTables1PanelSubchainDetectionAndManagement(t *testing.T) {
+	h, env := newMockFirewallHost(t)
+	h.bins["iptables"] = true
+	h.bins["ip6tables"] = true
+	h.bins["nft"] = true
+	h.bins["sshd"] = true
+
+	v4Lines := []string{
+		"-P INPUT ACCEPT",
+		"-P FORWARD DROP",
+		"-P OUTPUT ACCEPT",
+		"-N 1PANEL_BASIC_BEFORE",
+		"-N 1PANEL_BASIC",
+		"-N 1PANEL_INPUT",
+		"-N 1PANEL_BASIC_AFTER",
+		"-N DOCKER-USER",
+		"-A INPUT -i lo -j ACCEPT",
+		"-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+		"-A INPUT -j 1PANEL_BASIC_BEFORE",
+		"-A INPUT -j 1PANEL_BASIC",
+		"-A INPUT -j 1PANEL_INPUT",
+		"-A INPUT -j 1PANEL_BASIC_AFTER",
+		"-A 1PANEL_BASIC -p tcp -m tcp --dport 22 -j ACCEPT",
+		"-A 1PANEL_BASIC -p tcp -m tcp --dport 8443 -j ACCEPT",
+		"-A 1PANEL_INPUT -p udp -m udp --dport 443 -j ACCEPT",
+		"-A 1PANEL_INPUT -p tcp -m tcp --dport 443 -j ACCEPT",
+		"-A 1PANEL_INPUT -p tcp -m tcp --dport 80 -j ACCEPT",
+		"-A 1PANEL_INPUT -p tcp -m tcp --dport 14469 -j ACCEPT",
+		"-A 1PANEL_BASIC_AFTER -j DROP",
+		"-A DOCKER-USER -p tcp --dport 9000 -j DROP",
+	}
+	v6Lines := []string{
+		"-P INPUT ACCEPT",
+		"-P FORWARD DROP",
+		"-P OUTPUT ACCEPT",
+		"-N 1PANEL_BASIC",
+		"-N 1PANEL_INPUT",
+		"-N 1PANEL_BASIC_AFTER",
+		"-A INPUT -j 1PANEL_BASIC",
+		"-A INPUT -j 1PANEL_INPUT",
+		"-A INPUT -j 1PANEL_BASIC_AFTER",
+		"-A 1PANEL_BASIC -p tcp -m tcp --dport 22 -j ACCEPT",
+		"-A 1PANEL_BASIC -p tcp -m tcp --dport 8443 -j ACCEPT",
+		"-A 1PANEL_INPUT -p udp -m udp --dport 443 -j ACCEPT",
+		"-A 1PANEL_INPUT -p tcp -m tcp --dport 443 -j ACCEPT",
+		"-A 1PANEL_INPUT -p tcp -m tcp --dport 80 -j ACCEPT",
+		"-A 1PANEL_BASIC_AFTER -j DROP",
+	}
+
+	// Simulate iptables-nft compat tables in nft -j list ruleset alongside one xt rule.
+	nftDoc := map[string]any{
+		"nftables": []any{
+			map[string]any{"table": map[string]any{"family": "ip", "name": "filter"}},
+			map[string]any{"chain": map[string]any{"family": "ip", "table": "filter", "name": "INPUT", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}},
+			map[string]any{"chain": map[string]any{"family": "ip", "table": "filter", "name": "1PANEL_INPUT"}},
+			map[string]any{"rule": map[string]any{
+				"family": "ip", "table": "filter", "chain": "INPUT", "handle": 10,
+				"expr": []any{map[string]any{"xt": map[string]any{"type": "match", "name": "addrtype"}}, map[string]any{"drop": nil}},
+			}},
+		},
+	}
+	rawNFT, _ := json.Marshal(nftDoc)
+
+	filterChainLines := func(lines []string, chain string) string {
+		var out []string
+		for _, l := range lines {
+			if strings.HasPrefix(l, "-A "+chain+" ") || strings.HasPrefix(l, "-P "+chain+" ") {
+				out = append(out, l)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+
+	applyMutation := func(lines []string, args []string) []string {
+		switch {
+		case slices.Contains(args, "-A"):
+			idx := slices.Index(args, "-A")
+			return append(lines, "-A "+strings.Join(args[idx+1:], " "))
+		case slices.Contains(args, "-I"):
+			idx := slices.Index(args, "-I")
+			chain := args[idx+1]
+			pos, _ := strconv.Atoi(args[idx+2])
+			newLine := "-A " + chain + " " + strings.Join(args[idx+3:], " ")
+			// Insert at 1-based pos within chain's -A lines.
+			seen := 0
+			inserted := false
+			var next []string
+			for _, l := range lines {
+				if strings.HasPrefix(l, "-A "+chain+" ") {
+					seen++
+					if seen == pos && !inserted {
+						next = append(next, newLine)
+						inserted = true
+					}
+				}
+				next = append(next, l)
+			}
+			if !inserted {
+				next = append(next, newLine)
+			}
+			return next
+		case slices.Contains(args, "-D"):
+			idx := slices.Index(args, "-D")
+			target := "-A " + strings.Join(args[idx+1:], " ")
+			return slices.DeleteFunc(lines, func(s string) bool { return s == target })
+		}
+		return lines
+	}
+
+	h.handler = func(_, name string, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case name == "sshd" && joined == "-T":
+			return "port 22\n", nil
+		case name == "nft" && joined == "-j list ruleset":
+			return string(rawNFT), nil
+		case name == "iptables" && joined == "--version":
+			return "iptables v1.8.11 (nf_tables)", nil
+		case name == "iptables" && joined == "-w 5 -S":
+			return strings.Join(v4Lines, "\n"), nil
+		case name == "ip6tables" && joined == "-w 5 -S":
+			return strings.Join(v6Lines, "\n"), nil
+		case name == "iptables" && strings.HasPrefix(joined, "-w 5 -S "):
+			return filterChainLines(v4Lines, args[len(args)-1]), nil
+		case name == "ip6tables" && strings.HasPrefix(joined, "-w 5 -S "):
+			return filterChainLines(v6Lines, args[len(args)-1]), nil
+		case name == "iptables":
+			v4Lines = applyMutation(v4Lines, args)
+			return "", nil
+		case name == "ip6tables":
+			v6Lines = applyMutation(v6Lines, args)
+			return "", nil
+		}
+		return "", nil
+	}
+
+	fm := newFirewallManagerWithEnv(env)
+	ctx := context.Background()
+	snap, err := fm.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.Summary.State != protocol.FirewallStateActive || snap.Summary.Backend != protocol.FirewallBackendIptables {
+		t.Fatalf("expected active iptables backend (not nftables), got state=%s backend=%s conflict=%v",
+			snap.Summary.State, snap.Summary.Backend, snap.Summary.ConflictBackends)
+	}
+	if snap.Summary.DefaultInboundPolicy != "deny" {
+		t.Fatalf("expected effective inbound policy deny from 1PANEL_BASIC_AFTER, got %q", snap.Summary.DefaultInboundPolicy)
+	}
+	// Expect 6 IPv4 + 5 IPv6 = 11 1Panel inbound port rules, excluding DOCKER-USER.
+	if len(snap.Rules) != 11 {
+		t.Fatalf("expected 11 1Panel inbound port rules, got %d: %+v", len(snap.Rules), snap.Rules)
+	}
+	var rule14469 protocol.FirewallRule
+	for _, r := range snap.Rules {
+		if r.Chain == "DOCKER-USER" {
+			t.Fatalf("DOCKER-USER should be excluded: %+v", r)
+		}
+		if r.Origin != protocol.FirewallRuleOriginUser || !r.Editable || !r.Deletable {
+			t.Fatalf("expected editable user rule, got %+v", r)
+		}
+		if r.Port == "22" && !r.Protected {
+			t.Fatalf("expected 22/tcp to be marked Protected: %+v", r)
+		}
+		if r.Port == "14469" {
+			rule14469 = r
+		}
+	}
+	if rule14469.Chain != "1PANEL_INPUT" {
+		t.Fatalf("expected 14469 rule in 1PANEL_INPUT, got %+v", rule14469)
+	}
+
+	// Edit 14469 -> 24469 in 1PANEL_INPUT.
+	editRes, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+		RuleID:       rule14469.ID,
+		ExpectedHash: snap.RulesetHash,
+		Spec: protocol.FirewallRuleSpec{
+			Direction: protocol.FirewallDirectionIn,
+			Action:    protocol.FirewallActionAllow,
+			Protocol:  protocol.FirewallProtocolTCP,
+			Port:      "24469",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertRule edit in 1PANEL_INPUT: %v", err)
+	}
+	if !h.hasCmd("iptables -w 5 -A 1PANEL_INPUT -p tcp --dport 24469 -j ACCEPT") ||
+		!h.hasCmd("iptables -w 5 -D 1PANEL_INPUT -p tcp -m tcp --dport 14469 -j ACCEPT") {
+		t.Fatalf("expected in-subchain add+delete in 1PANEL_INPUT, cmds=%+v", h.cmds)
+	}
+
+	// Create new rule 8080/tcp -> inserted into INPUT after lo/ESTABLISHED (pos 3), before 1PANEL jumps.
+	createRes, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+		ExpectedHash: editRes.Snapshot.RulesetHash,
+		Spec: protocol.FirewallRuleSpec{
+			Direction: protocol.FirewallDirectionIn,
+			Action:    protocol.FirewallActionAllow,
+			Protocol:  protocol.FirewallProtocolTCP,
+			Port:      "8080",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertRule create on INPUT before subchain jump: %v", err)
+	}
+	if !h.hasCmd("iptables -w 5 -I INPUT 3 -p tcp --dport 8080 -j ACCEPT") {
+		t.Fatalf("expected new rule inserted at INPUT pos 3 (after lo/conntrack, before 1PANEL jumps), cmds=%+v", h.cmds)
+	}
+
+	// Delete the edited 24469 rule from 1PANEL_INPUT.
+	var rule24469 protocol.FirewallRule
+	for _, r := range createRes.Snapshot.Rules {
+		if r.Port == "24469" {
+			rule24469 = r
+		}
+	}
+	if _, err := fm.DeleteRule(ctx, protocol.FirewallDeleteRuleCmd{
+		RuleID:       rule24469.ID,
+		ExpectedHash: createRes.Snapshot.RulesetHash,
+	}); err != nil {
+		t.Fatalf("DeleteRule from 1PANEL_INPUT: %v", err)
+	}
+	if !h.hasCmd("iptables -w 5 -D 1PANEL_INPUT -p tcp --dport 24469 -j ACCEPT") {
+		t.Fatalf("expected delete from 1PANEL_INPUT, cmds=%+v", h.cmds)
+	}
+}
+
+func TestNFTablesInputJumpSubchainTracking(t *testing.T) {
+	h, env := newMockFirewallHost(t)
+	h.bins["nft"] = true
+	h.bins["sshd"] = true
+
+	nftDoc := map[string]any{
+		"nftables": []any{
+			map[string]any{"table": map[string]any{"family": "inet", "name": "filter"}},
+			map[string]any{"chain": map[string]any{"family": "inet", "table": "filter", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}},
+			map[string]any{"chain": map[string]any{"family": "inet", "table": "filter", "name": "custom_in"}},
+			map[string]any{"chain": map[string]any{"family": "inet", "table": "filter", "name": "DOCKER-USER"}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "filter", "chain": "input", "handle": 1,
+				"expr": []any{map[string]any{"jump": map[string]any{"target": "custom_in"}}},
+			}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "filter", "chain": "input", "handle": 2,
+				"expr": []any{map[string]any{"jump": map[string]any{"target": "DOCKER-USER"}}},
+			}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "filter", "chain": "custom_in", "handle": 3,
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"payload": map[string]any{"protocol": "tcp", "field": "dport"}}, "right": 443}},
+					map[string]any{"accept": nil},
+				},
+			}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "filter", "chain": "custom_in", "handle": 4,
+				"expr": []any{map[string]any{"drop": nil}},
+			}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "filter", "chain": "DOCKER-USER", "handle": 5,
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"payload": map[string]any{"protocol": "tcp", "field": "dport"}}, "right": 9000}},
+					map[string]any{"drop": nil},
+				},
+			}},
+		},
+	}
+	rawNFT, _ := json.Marshal(nftDoc)
+	h.handler = func(_, name string, args ...string) (string, error) {
+		if name == "nft" && strings.Join(args, " ") == "-j list ruleset" {
+			return string(rawNFT), nil
+		}
+		if name == "sshd" && strings.Join(args, " ") == "-T" {
+			return "port 22\n", nil
+		}
+		return "", nil
+	}
+
+	fm := newFirewallManagerWithEnv(env)
+	snap, err := fm.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.Summary.Backend != protocol.FirewallBackendNftables || snap.Summary.DefaultInboundPolicy != "deny" {
+		t.Fatalf("unexpected nftables subchain summary: %+v", snap.Summary)
+	}
+	if len(snap.Rules) != 1 || snap.Rules[0].Port != "443" || snap.Rules[0].Chain != "custom_in" || !snap.Rules[0].Editable {
+		t.Fatalf("expected only custom_in 443 editable rule (DOCKER-USER excluded), got %+v", snap.Rules)
+	}
 }

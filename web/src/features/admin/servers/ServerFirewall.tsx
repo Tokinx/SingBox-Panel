@@ -318,6 +318,24 @@ function RequiredPortsChecklist({
   )
 }
 
+function formatRuleSourceLabel(rule: FirewallRule) {
+  if (rule.source) {
+    return <span className="mono">{rule.source}</span>
+  }
+  if (rule.family === 'ipv4') {
+    return <span className="faint">任意 (IPv4)</span>
+  }
+  if (rule.family === 'ipv6') {
+    return <span className="faint">任意 (IPv6)</span>
+  }
+  return <span className="faint">任意</span>
+}
+
+function isCustomSubchain(chain?: string): boolean {
+  if (!chain) return false
+  return chain !== 'INPUT' && chain !== 'input' && chain !== 'singbox_panel'
+}
+
 function FirewallRuleTable({
   rules,
   emptyText,
@@ -345,6 +363,11 @@ function FirewallRuleTable({
       render: (_, rule) => (
         <span className="sd-fw-origin">
           <span className="ui-tag">{ORIGIN_LABELS[rule.origin] || rule.origin}</span>
+          {isCustomSubchain(rule.chain) && (
+            <span className="ui-tag mono" title={`规则所在链：${rule.chain}`}>
+              {rule.chain}
+            </span>
+          )}
           {rule.protected && (
             <span className="ui-tag sd-fw-tag-protected" title="受保护的 SSH 端口规则">
               <Lock className="size-3 mr-1" />
@@ -378,8 +401,7 @@ function FirewallRuleTable({
       title: '来源地址',
       dataIndex: 'source',
       width: 160,
-      render: (value: string) =>
-        value ? <span className="mono">{value}</span> : <span className="faint">任意</span>,
+      render: (_, rule) => formatRuleSourceLabel(rule),
     },
     {
       title: '备注 / 原文',
@@ -645,6 +667,10 @@ export default function ServerFirewall({
   )
 
   const rules = snapshot?.rules ?? []
+  const has1PanelSubchain = useMemo(
+    () => rules.some((rule) => (rule.chain || '').toUpperCase().startsWith('1PANEL_')),
+    [rules],
+  )
   const originCounts = useMemo(() => {
     const counts = { all: rules.length, panel: 0, user: 0, system: 0 }
     for (const rule of rules) {
@@ -1345,6 +1371,11 @@ export default function ServerFirewall({
             <p className="sd-fw-hint mt-2 mb-0">
               仅接管入站端口放行/拒绝规则；系统基线、Docker、NAT 与出站/转发等其他规则保持原样不变。
             </p>
+            {has1PanelSubchain && (
+              <p className="sd-fw-hint mt-1 mb-0">
+                检测到 1Panel 防火墙子链，通过本面板修改会立即在内核生效；若后续在 1Panel 中重载或重置防火墙，可能会按 1Panel 自身记录覆盖。
+              </p>
+            )}
           </section>
 
           {blockedDiagnostics.length > 0 && (

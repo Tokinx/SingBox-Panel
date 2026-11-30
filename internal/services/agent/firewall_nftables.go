@@ -114,6 +114,7 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 	tableIsUFW := make(map[string]bool)
 	tableHasDropOrReject := make(map[string]bool)
 	tableHasAnyFilterRule := make(map[string]bool)
+	tableEffectivePolicy := make(map[string]string)
 
 	for _, entry := range doc.NFTables {
 		if entry.Chain != nil {
@@ -132,6 +133,45 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 		}
 	}
 
+	// Pass 1: build per-table jump/goto adjacency graph starting from input-hook chains.
+	adj := make(map[chainKey][]string)
+	for _, entry := range doc.NFTables {
+		if entry.Rule == nil {
+			continue
+		}
+		r := *entry.Rule
+		src := chainKey{r.Family, r.Table, r.Chain}
+		for _, ex := range r.Expr {
+			for _, opKey := range []string{"jump", "goto"} {
+				if jumpMap, ok := ex[opKey].(map[string]any); ok {
+					if target, ok := jumpMap["target"].(string); ok && target != "" && !isExcludedInboundChain(target) {
+						adj[src] = append(adj[src], target)
+					}
+				}
+			}
+		}
+	}
+
+	inboundChains := make(map[chainKey]bool)
+	var queue []chainKey
+	for ck, c := range chains {
+		if c.Hook == "input" || (c.Family == "inet" && c.Table == nftSingboxTable && c.Name == nftSingboxChain) {
+			inboundChains[ck] = true
+			queue = append(queue, ck)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, target := range adj[cur] {
+			nxt := chainKey{cur.family, cur.table, target}
+			if !inboundChains[nxt] {
+				inboundChains[nxt] = true
+				queue = append(queue, nxt)
+			}
+		}
+	}
+
 	var rules []protocol.FirewallRule
 	for _, entry := range doc.NFTables {
 		if entry.Rule == nil {
@@ -139,7 +179,8 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 		}
 		r := *entry.Rule
 		tk := r.Family + ":" + r.Table
-		ch := chains[chainKey{r.Family, r.Table, r.Chain}]
+		ck := chainKey{r.Family, r.Table, r.Chain}
+		ch := chains[ck]
 		rawJSON, _ := json.Marshal(r.Expr)
 		rawStr := string(rawJSON)
 		if strings.Contains(rawStr, `"xt"`) {
@@ -149,11 +190,19 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 			tableIsUFW[tk] = true
 		}
 
-		parsed := parseNFTRule(r, ch)
-		if parsed.Direction == protocol.FirewallDirectionIn || parsed.Direction == protocol.FirewallDirectionForward {
+		isInbound := inboundChains[ck]
+		parsed := parseNFTRule(r, ch, isInbound)
+		if isInbound || ch.Hook == "forward" {
 			tableHasAnyFilterRule[tk] = true
 			if parsed.Action == protocol.FirewallActionDeny || parsed.Action == protocol.FirewallActionReject {
 				tableHasDropOrReject[tk] = true
+				if isInbound && isNFTUnconditionalVerdict(r.Expr) {
+					if parsed.Action == protocol.FirewallActionReject {
+						tableEffectivePolicy[tk] = "reject"
+					} else {
+						tableEffectivePolicy[tk] = "deny"
+					}
+				}
 			}
 		}
 		rules = append(rules, parsed)
@@ -172,11 +221,11 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 		t := *entry.Table
 		tk := t.Family + ":" + t.Name
 
-		// Skip tables belonging to firewalld or ufw when classifying independent nftables.
+		// Skip tables belonging to firewalld, ufw, or external non-host-firewall tools.
 		if t.Family == "inet" && t.Name == "firewalld" {
 			continue
 		}
-		if tableIsUFW[tk] {
+		if tableIsUFW[tk] || isExcludedNFTTable(t.Name) {
 			continue
 		}
 		// Docker-only NAT/filter tables without input blocking are not independent host firewalls.
@@ -200,7 +249,7 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 			anyActive = true
 			if isCompat {
 				hasCompatOnly = true
-			} else {
+			} else if tableHasInputHook(tableChains[tk]) {
 				hasNative = true
 				if tableHasDropOrReject[tk] {
 					hasIndependentBlocking = true
@@ -213,6 +262,9 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 						break
 					}
 				}
+				if eff := tableEffectivePolicy[tk]; eff != "" && (defaultPolicy == "" || defaultPolicy == "allow") {
+					defaultPolicy = eff
+				}
 			}
 		}
 	}
@@ -224,6 +276,44 @@ func analyzeNFTRuleset(p backendProbe, doc nftJSONRuleset) backendProbe {
 	p.DefaultInboundPolicy = defaultPolicy
 	p.Rules = rules
 	return p
+}
+
+func isExcludedNFTTable(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{"docker", "ts-", "tailscale", "cni-", "kube-", "libvirt", "virbr"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func tableHasInputHook(chains []nftJSONChain) bool {
+	for _, c := range chains {
+		if c.Hook == "input" {
+			return true
+		}
+	}
+	return false
+}
+
+func isNFTUnconditionalVerdict(exprs []map[string]any) bool {
+	hasVerdict := false
+	for _, ex := range exprs {
+		if _, ok := ex["counter"]; ok {
+			continue
+		}
+		if _, ok := ex["drop"]; ok {
+			hasVerdict = true
+			continue
+		}
+		if _, ok := ex["reject"]; ok {
+			hasVerdict = true
+			continue
+		}
+		return false
+	}
+	return hasVerdict
 }
 
 func normalizeNFTPolicy(pol string) string {
@@ -271,17 +361,17 @@ func isIPTablesCompatTable(tableName string, chains []nftJSONChain, hasXT bool) 
 	return false
 }
 
-func parseNFTRule(r nftJSONRule, ch nftJSONChain) protocol.FirewallRule {
-	dir := protocol.FirewallDirectionIn
-	switch ch.Hook {
-	case "output":
+func parseNFTRule(r nftJSONRule, ch nftJSONChain, isInboundChain bool) protocol.FirewallRule {
+	dir := protocol.FirewallDirectionForward
+	switch {
+	case isInboundChain || ch.Hook == "input":
+		dir = protocol.FirewallDirectionIn
+	case ch.Hook == "output":
 		dir = protocol.FirewallDirectionOut
-	case "forward":
+	case ch.Hook == "forward":
 		dir = protocol.FirewallDirectionForward
-	case "":
-		if ch.Name != nftSingboxChain {
-			dir = protocol.FirewallDirectionForward
-		}
+	case ch.Name == nftSingboxChain:
+		dir = protocol.FirewallDirectionIn
 	}
 
 	family := r.Family
@@ -305,7 +395,7 @@ func parseNFTRule(r nftJSONRule, ch nftJSONChain) protocol.FirewallRule {
 	}
 
 	var rawParts []string
-	complex := dir != protocol.FirewallDirectionIn || ch.Hook == ""
+	complex := dir != protocol.FirewallDirectionIn || (!isInboundChain && ch.Hook == "")
 	isBaseline := false
 
 	for _, ex := range r.Expr {
