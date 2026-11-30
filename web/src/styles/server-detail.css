@@ -46,3 +46,64 @@
 .sd-skel-cell { height: 14px; flex: 1; max-width: 140px; }
 .sd-skel-cell-sm { height: 14px; width: 64px; flex: none; }
 .sd-skel-cell-right { margin-left: auto; width: 84px; height: 14px; flex: none; }
+
+/* ---------- Overview firewall meta ---------- */
+.sd-fw-meta { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--console-muted); }
+.sd-fw-meta.is-ok { color: var(--console-ink); }
+.sd-fw-meta.is-warn { color: var(--console-warning-text); }
+.sd-fw-meta.is-error { color: var(--console-error-text); font-weight: 500; }
+
+/* ---------- Firewall section ---------- */
+.sd-fw { display: flex; flex-direction: column; gap: 16px; }
+.sd-fw-card { padding: 18px 20px; }
+.sd-fw-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.sd-fw-head-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.sd-fw-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.sd-fw-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--console-ink); }
+.sd-fw-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-size: 13px; color: var(--console-muted); }
+.sd-fw-fact { display: inline-flex; align-items: center; gap: 6px; }
+.sd-fw-fact-label { color: var(--console-faint); }
+.sd-fw-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sd-fw-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 12px 24px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--console-border); }
+.sd-fw-control { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--console-ink); }
+.sd-fw-control-label { color: var(--console-muted); white-space: nowrap; }
+.sd-fw-hint { font-size: 12px; color: var(--console-faint); }
+
+.sd-fw-ports { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.sd-fw-port-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--console-border); border-radius: 6px; background: var(--console-surface); font-size: 12px; color: var(--console-ink); }
+.sd-fw-port-chip.is-blocked { border-color: color-mix(in srgb, var(--console-warning) 55%, var(--console-border)); color: var(--console-warning-text); }
+.sd-fw-port-chip.is-allowed { border-color: var(--console-border); }
+.sd-fw-port-chip small { color: var(--console-faint); font-size: 11.5px; }
+
+.sd-fw-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.sd-fw-toolbar .ui-pills-row { margin-bottom: 0; }
+.sd-fw-origin { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sd-fw-tag-protected { border-color: var(--console-border-strong); color: var(--console-ink); font-weight: 500; }
+.sd-fw-tag-allow { color: var(--console-success); border-color: color-mix(in srgb, var(--console-success) 35%, var(--console-border)); }
+.sd-fw-tag-deny, .sd-fw-tag-reject { color: var(--console-error-text); border-color: color-mix(in srgb, var(--console-error) 35%, var(--console-border)); }
+.sd-fw-raw { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--console-border); border-radius: 6px; background: var(--console-surface); font-family: var(--app-mono); font-size: 12px; line-height: 1.5; color: var(--console-muted); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 460px; }
+
+.sd-fw-conflict-list { display: flex; flex-direction: column; gap: 14px; }
+.sd-fw-conflict-group { display: flex; flex-direction: column; gap: 8px; }
+.sd-fw-conflict-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; font-weight: 600; color: var(--console-ink); }
+
+.sd-fw-modal-section { padding: 14px 0; }
+.sd-fw-modal-section:first-child { padding-top: 2px; }
+.sd-fw-modal-section:last-child { padding-bottom: 0; }
+.sd-fw-modal-section + .sd-fw-modal-section { border-top: 1px solid var(--console-border); }
+.sd-fw-modal-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; font-weight: 500; color: var(--console-ink); }
+.sd-fw-check-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.sd-fw-check-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--console-border); border-radius: 6px; background: var(--console-surface); font-size: 13px; }
+.sd-fw-check-item-meta { color: var(--console-faint); font-size: 12px; margin-left: auto; }
+
+.sd-fw-countdown { display: flex; align-items: baseline; gap: 10px; padding: 14px 16px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-surface); margin-bottom: 14px; }
+.sd-fw-countdown-num { font-family: var(--app-mono); font-size: 28px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; color: var(--console-ink); }
+.sd-fw-countdown-label { font-size: 13px; color: var(--console-muted); }
+.sd-fw-warnings { margin: 10px 0 0; padding-left: 18px; color: var(--console-warning-text); font-size: 12.5px; }
+
+@media (max-width: 767px) {
+  .sd-fw-card { padding: 14px 16px; }
+  .sd-fw-controls { gap: 12px 16px; }
+  .sd-fw-check-list { grid-template-columns: minmax(0, 1fr); }
+  .sd-fw-raw { max-width: 100%; }
+}

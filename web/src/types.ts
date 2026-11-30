@@ -67,6 +67,12 @@ export interface Server {
   traffic_reset_day?: number
   config_mode: 'managed' | 'raw' | ''
   agent_url: string
+  firewall_state?: FirewallState | ''
+  firewall_backend?: FirewallBackend | ''
+  firewall_active?: boolean
+  firewall_conflict?: string
+  firewall_mode?: FirewallMode | ''
+  firewall_auto_sync?: boolean
   inbounds?: Inbound[]
   forwards?: PortForward[]
   created_at: string
@@ -407,6 +413,7 @@ export interface StatusData {
   mem_used?: number
   mem_total?: number
   uptime?: number
+  firewall?: FirewallSummary
 }
 
 export interface RemoteConfig {
@@ -414,4 +421,107 @@ export interface RemoteConfig {
   exists: boolean
   raw: string
   inbounds?: InboundBrief[]
+}
+
+export type FirewallBackend = 'ufw' | 'firewalld' | 'nftables' | 'iptables' | 'none'
+export type FirewallState = 'active' | 'inactive' | 'none' | 'conflict'
+export type FirewallMode = 'observe' | 'managed'
+export type FirewallRuleOrigin = 'panel' | 'user' | 'system'
+export type FirewallAction = 'allow' | 'deny' | 'reject'
+export type FirewallDirection = 'in' | 'out' | 'forward'
+export type FirewallProtocol = 'tcp' | 'udp' | 'any' | 'icmp'
+export type FirewallPortDiagnosticStatus = 'allowed' | 'blocked' | 'inactive' | 'unknown'
+
+export interface FirewallSummary {
+  state: FirewallState
+  backend: FirewallBackend
+  active: boolean
+  installed_backends?: FirewallBackend[]
+  conflict_backends?: FirewallBackend[]
+  conflict_reason?: string
+  recommended_install?: FirewallBackend
+  install_options?: FirewallBackend[]
+  can_manage: boolean
+  default_inbound_policy?: string
+  protected_ssh_ports?: number[]
+  pending_transaction_id?: string
+  pending_expires_at?: number
+}
+
+export interface FirewallRule {
+  id: string
+  backend: FirewallBackend
+  origin: FirewallRuleOrigin
+  direction: FirewallDirection
+  action: FirewallAction
+  protocol: FirewallProtocol
+  port?: string
+  source?: string
+  family?: string
+  comment?: string
+  raw?: string
+  editable: boolean
+  deletable: boolean
+  protected?: boolean
+  table?: string
+  chain?: string
+  handle?: string
+}
+
+export interface FirewallSnapshot {
+  summary: FirewallSummary
+  ruleset_hash: string
+  rules: FirewallRule[]
+  conflict_rules?: Record<string, FirewallRule[]>
+}
+
+export interface FirewallRuleSpec {
+  direction: FirewallDirection
+  action: FirewallAction
+  protocol: FirewallProtocol
+  port?: string
+  source?: string
+  family?: string
+  comment?: string
+}
+
+export interface FirewallPortSpec {
+  port: number
+  protocol: string
+  tag?: string
+  source_type?: string
+}
+
+export interface FirewallPortDiagnostic {
+  port: number
+  protocol: string
+  tag?: string
+  source_type?: string
+  status: FirewallPortDiagnosticStatus
+  reason?: string
+  rule_id?: string
+}
+
+export interface FirewallResponse {
+  snapshot?: FirewallSnapshot | null
+  required_ports: FirewallPortSpec[]
+  port_diagnostics: FirewallPortDiagnostic[]
+  firewall_mode: FirewallMode
+  firewall_auto_sync: boolean
+  agent_unsupported?: boolean
+  message?: string
+  warnings?: string[]
+}
+
+export interface FirewallMutationResult {
+  snapshot: FirewallSnapshot
+  pending_confirm: boolean
+  transaction_id?: string
+  rollback_seconds?: number
+  expires_at?: number
+  warnings?: string[]
+  port_diagnostics?: FirewallPortDiagnostic[]
+  required_ports?: FirewallPortSpec[]
+  firewall_mode?: FirewallMode
+  firewall_auto_sync?: boolean
 }
