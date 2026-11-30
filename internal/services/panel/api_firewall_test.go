@@ -632,6 +632,50 @@ func TestHubOnRegisterSyncsFirewallSummary(t *testing.T) {
 	}
 }
 
+func TestPersistServerStatusSyncsFirewallSummary(t *testing.T) {
+	db := testDB(t)
+	srv := model.Server{Name: "status-node", AgentToken: "tok-status"}
+	if err := db.Create(&srv).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	err := persistServerStatus(db, srv.ID, protocol.StatusData{
+		SingboxInstalled: true,
+		ServiceActive:    true,
+		Firewall: &protocol.FirewallSummary{
+			State:   protocol.FirewallStateActive,
+			Backend: protocol.FirewallBackendFirewalld,
+			Active:  true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got model.Server
+	if err := db.First(&got, srv.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.FirewallState != "active" || got.FirewallBackend != "firewalld" || !got.FirewallActive {
+		t.Fatalf("persistServerStatus did not sync firewall summary: %+v", got)
+	}
+
+	// Legacy status without Firewall field keeps existing summary untouched.
+	err = persistServerStatus(db, srv.ID, protocol.StatusData{
+		SingboxInstalled: true,
+		ServiceActive:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&got, srv.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.FirewallState != "active" || got.FirewallBackend != "firewalld" || !got.FirewallActive {
+		t.Fatalf("legacy status overwrote firewall summary: %+v", got)
+	}
+}
+
 func TestOrchestratorAutoSyncFirewallPorts(t *testing.T) {
 	db := testDB(t)
 	hub := NewHub(db)
