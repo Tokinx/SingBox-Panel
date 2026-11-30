@@ -521,6 +521,8 @@ export default function ServerFirewall({
   const generationRef = useRef(0)
   const serverIdRef = useRef(server.id)
   serverIdRef.current = server.id
+  const onServerUpdatedRef = useRef(onServerUpdated)
+  onServerUpdatedRef.current = onServerUpdated
 
   const syncPendingTransactionFromSummary = useCallback((summary?: FirewallSummary | null) => {
     if (summary?.pending_transaction_id) {
@@ -549,7 +551,7 @@ export default function ServerFirewall({
         warnings: result.warnings ?? prev?.warnings ?? [],
       }))
 
-      onServerUpdated?.(
+      onServerUpdatedRef.current?.(
         serverPatchFromSummary(
           result.snapshot.summary,
           result.firewall_mode,
@@ -574,7 +576,7 @@ export default function ServerFirewall({
         syncPendingTransactionFromSummary(result.snapshot.summary)
       }
     },
-    [onServerUpdated, server.firewall_auto_sync, server.firewall_mode, syncPendingTransactionFromSummary],
+    [server.firewall_auto_sync, server.firewall_mode, syncPendingTransactionFromSummary],
   )
 
   const loadFirewall = useCallback(
@@ -597,7 +599,7 @@ export default function ServerFirewall({
         if (gen !== generationRef.current || serverIdRef.current !== targetSid) return
         setData(resp)
         if (resp.snapshot?.summary) {
-          onServerUpdated?.(
+          onServerUpdatedRef.current?.(
             serverPatchFromSummary(resp.snapshot.summary, resp.firewall_mode, resp.firewall_auto_sync),
           )
           syncPendingTransactionFromSummary(resp.snapshot.summary)
@@ -614,7 +616,7 @@ export default function ServerFirewall({
         }
       }
     },
-    [onServerUpdated, server.id, server.online, syncPendingTransactionFromSummary],
+    [server.id, server.online, syncPendingTransactionFromSummary],
   )
 
   useEffect(() => {
@@ -746,7 +748,7 @@ export default function ServerFirewall({
           ? { ...prev, firewall_mode: resp.firewall_mode, firewall_auto_sync: resp.firewall_auto_sync }
           : prev,
       )
-      onServerUpdated?.({
+      onServerUpdatedRef.current?.({
         firewall_mode: resp.firewall_mode,
         firewall_auto_sync: resp.firewall_auto_sync,
       })

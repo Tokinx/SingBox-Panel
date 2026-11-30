@@ -945,6 +945,23 @@ export default function ServerDetail() {
   const getInboundTraffic = (ib: Inbound) => portTraffic.byId.get(ib.id) ?? portTraffic.byTag.get(ib.tag)
   const getForwardTraffic = (fwd: PortForward) => forwardTraffic.byId.get(fwd.id) ?? forwardTraffic.byTag.get(fwd.tag)
 
+  const handleFirewallServerUpdated = useCallback((patch?: Partial<Server>) => {
+    if (patch) {
+      setServer((prev) => {
+        if (!prev) return prev
+        const keys = Object.keys(patch) as (keyof Server)[]
+        const changed = keys.some((key) => prev[key] !== patch[key])
+        return changed ? { ...prev, ...patch } : prev
+      })
+      return
+    }
+    if (currentSIDRef.current !== sid) return
+    setTrafficReloadKey((value) => value + 1)
+    void load().catch((error) => {
+      if (!isCanceledRequest(error)) message.error(errMsg(error))
+    })
+  }, [load, sid])
+
   if (!server) {
     if (pageLoading) return <ServerDetailSkeleton />
     return <RequestState loading={false} error={loadError} hasData={false} onRetry={loadCurrentServer}><span /></RequestState>
@@ -1225,14 +1242,6 @@ export default function ServerDetail() {
       ]}
     />
   )
-
-  const handleFirewallServerUpdated = (patch?: Partial<Server>) => {
-    if (patch) {
-      setServer((prev) => (prev ? { ...prev, ...patch } : prev))
-      return
-    }
-    loadCurrentServer()
-  }
 
   const views: Record<DetailSection, ReactNode> = {
     inbounds: inboundTable,

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -700,5 +701,41 @@ describe('ServerFirewall states and workflows', () => {
       }),
     )
     expect(await screen.findByText('tx-sec-1')).toBeTruthy()
+  })
+
+  it('does not loop getServerFirewall when parent passes an unmemoized onServerUpdated callback', async () => {
+    vi.mocked(getServerFirewall).mockResolvedValue(makeActiveResponse())
+
+    function ParentHarness() {
+      const [srv, setSrv] = useState<Server>({ ...baseServer })
+      const [ticks, setTicks] = useState(0)
+      return (
+        <div>
+          <button type="button" onClick={() => setTicks((v) => v + 1)}>
+            rerender-{ticks}
+          </button>
+          <ServerFirewall
+            server={srv}
+            onServerUpdated={(patch) => {
+              if (patch) setSrv((prev) => ({ ...prev, ...patch }))
+            }}
+          />
+        </div>
+      )
+    }
+
+    render(<ParentHarness />)
+    expect(await screen.findByText(/UFW · 已启用/)).toBeTruthy()
+
+    // Trigger extra parent re-renders with new inline callback identities.
+    fireEvent.click(screen.getByRole('button', { name: 'rerender-0' }))
+    fireEvent.click(screen.getByRole('button', { name: 'rerender-1' }))
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(getServerFirewall).toHaveBeenCalledTimes(1)
   })
 })
