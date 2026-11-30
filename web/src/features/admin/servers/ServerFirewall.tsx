@@ -50,7 +50,6 @@ import {
 import type {
   FirewallAction,
   FirewallBackend,
-  FirewallDirection,
   FirewallMode,
   FirewallMutationResult,
   FirewallPortDiagnostic,
@@ -83,14 +82,8 @@ const INSTALL_OPTION_META: Record<string, { label: string; hint: string }> = {
 
 const ORIGIN_LABELS: Record<FirewallRuleOrigin, string> = {
   panel: 'Panel 托管',
-  user: '用户规则',
-  system: '系统只读',
-}
-
-const DIRECTION_LABELS: Record<FirewallDirection, string> = {
-  in: '入站',
-  out: '出站',
-  forward: '转发',
+  user: '已有端口规则',
+  system: '只读端口',
 }
 
 const ACTION_LABELS: Record<FirewallAction, string> = {
@@ -178,13 +171,10 @@ function mergePortSpecs(selected: FirewallPortSpec[], extra: FirewallPortSpec[])
   return Array.from(map.values())
 }
 
-function validateRulePort(protocol: FirewallProtocol, portRaw?: string): string | null {
+function validateRulePort(portRaw?: string): string | null {
   const value = (portRaw || '').trim()
-  if (protocol === 'any' || protocol === 'icmp') {
-    if (!value) return null
-  }
   if (!value) {
-    return protocol === 'tcp' || protocol === 'udp' ? '请输入端口或端口范围（如 443 或 10000:20000）' : null
+    return '请输入端口或端口范围（如 443 或 10000:20000）'
   }
   const match = value.match(/^(\d{1,5})(?::(\d{1,5}))?$/)
   if (!match) {
@@ -365,13 +355,6 @@ function FirewallRuleTable({
       ),
     },
     {
-      title: '方向',
-      dataIndex: 'direction',
-      width: 84,
-      nowrap: true,
-      render: (value: FirewallDirection) => <span>{DIRECTION_LABELS[value] || value}</span>,
-    },
-    {
       title: '动作',
       dataIndex: 'action',
       width: 110,
@@ -504,7 +487,6 @@ export default function ServerFirewall({
   const [ruleModalOpen, setRuleModalOpen] = useState(false)
   const [editingRule, setEditingRule] = useState<FirewallRule | null>(null)
   const [ruleForm] = Form.useForm<FirewallRuleSpec>()
-  const ruleProtocol = (Form.useWatch('protocol', ruleForm) as FirewallProtocol | undefined) || 'tcp'
 
   // Security settings modal (default inbound policy / disable firewall)
   const [securityOpen, setSecurityOpen] = useState(false)
@@ -905,10 +887,12 @@ export default function ServerFirewall({
   const openEditRuleModal = (rule: FirewallRule) => {
     setEditingRule(rule)
     ruleForm.resetFields()
+    const editableProto: FirewallProtocol =
+      rule.protocol === 'udp' ? 'udp' : 'tcp'
     ruleForm.setFieldsValue({
-      direction: rule.direction || 'in',
+      direction: 'in',
       action: rule.action || 'allow',
-      protocol: rule.protocol || 'tcp',
+      protocol: editableProto,
       port: rule.port || '',
       source: rule.source || '',
       family: rule.family || '',
@@ -921,10 +905,10 @@ export default function ServerFirewall({
     if (!snapshot) return
     const values = await ruleForm.validateFields()
     const spec: FirewallRuleSpec = {
-      direction: values.direction || 'in',
+      direction: 'in',
       action: values.action || 'allow',
-      protocol: values.protocol || 'tcp',
-      port: values.protocol === 'any' || values.protocol === 'icmp' ? '' : (values.port || '').trim(),
+      protocol: values.protocol === 'udp' ? 'udp' : 'tcp',
+      port: (values.port || '').trim(),
       source: (values.source || '').trim() || undefined,
       family: values.family || undefined,
       comment: (values.comment || '').trim() || undefined,
@@ -982,7 +966,7 @@ export default function ServerFirewall({
 
     Modal.confirm({
       title: '确认删除此防火墙规则？',
-      content: `将删除规则 ${DIRECTION_LABELS[rule.direction] || rule.direction} · ${ACTION_LABELS[rule.action] || rule.action} · ${targetPort}`,
+      content: `将删除入站规则 · ${ACTION_LABELS[rule.action] || rule.action} · ${targetPort}`,
       okText: '删除',
       okType: 'danger',
       onOk: () =>
@@ -1358,6 +1342,9 @@ export default function ServerFirewall({
                 {!isManaged && <span className="sd-fw-hint">切换到「面板托管」后可开启写操作与自动同步</span>}
               </div>
             </div>
+            <p className="sd-fw-hint mt-2 mb-0">
+              仅接管入站端口放行/拒绝规则；系统基线、Docker、NAT 与出站/转发等其他规则保持原样不变。
+            </p>
           </section>
 
           {blockedDiagnostics.length > 0 && (
@@ -1414,8 +1401,10 @@ export default function ServerFirewall({
               items={[
                 { key: 'all', label: '全部', count: originCounts.all },
                 { key: 'panel', label: 'Panel 托管', count: originCounts.panel },
-                { key: 'user', label: '用户规则', count: originCounts.user },
-                { key: 'system', label: '系统只读', count: originCounts.system },
+                { key: 'user', label: '已有端口规则', count: originCounts.user },
+                ...(originCounts.system > 0
+                  ? [{ key: 'system', label: '只读端口', count: originCounts.system }]
+                  : []),
               ]}
             />
           </div>
@@ -1519,7 +1508,7 @@ export default function ServerFirewall({
       {/* Add / Edit Rule Modal */}
       <Modal
         className="fm-modal"
-        title={editingRule ? '编辑防火墙规则' : '新增防火墙规则'}
+        title={editingRule ? '编辑入站端口规则' : '新增入站端口规则'}
         open={ruleModalOpen}
         width={MODAL_MD}
         okText={editingRule ? '保存规则' : '添加规则'}
@@ -1528,18 +1517,12 @@ export default function ServerFirewall({
         onOk={submitRuleForm}
       >
         <Form form={ruleForm} layout="vertical" className="fm-form">
+          <div className="sd-fw-modal-section">
+            <p className="m-0 text-xs text-muted-foreground">
+              仅管理入站 (IN) 端口放行或拒绝规则，不影响出站、转发、Docker 或系统基线规则。
+            </p>
+          </div>
           <div className="fm-grid">
-            <Form.Item name="direction" label="方向" initialValue="in">
-              <Segmented<FirewallDirection>
-                aria-label="规则方向"
-                options={[
-                  { label: '入站 (in)', value: 'in' },
-                  { label: '出站 (out)', value: 'out' },
-                  { label: '转发 (forward)', value: 'forward' },
-                ]}
-              />
-            </Form.Item>
-
             <Form.Item name="action" label="动作" initialValue="allow">
               <Segmented<FirewallAction>
                 aria-label="规则动作"
@@ -1557,8 +1540,6 @@ export default function ServerFirewall({
                 options={[
                   { label: 'TCP', value: 'tcp' },
                   { label: 'UDP', value: 'udp' },
-                  { label: '任意 (any)', value: 'any' },
-                  { label: 'ICMP', value: 'icmp' },
                 ]}
               />
             </Form.Item>
@@ -1569,7 +1550,7 @@ export default function ServerFirewall({
               rules={[
                 {
                   validator: async (_, val) => {
-                    const err = validateRulePort(ruleProtocol, val)
+                    const err = validateRulePort(val)
                     if (err) throw new Error(err)
                   },
                 },
@@ -1577,12 +1558,7 @@ export default function ServerFirewall({
             >
               <Input
                 className="mono"
-                disabled={ruleProtocol === 'any' || ruleProtocol === 'icmp'}
-                placeholder={
-                  ruleProtocol === 'any' || ruleProtocol === 'icmp'
-                    ? '当前协议无需填写端口'
-                    : '如 443 或 10000:20000'
-                }
+                placeholder="如 443 或 10000:20000"
               />
             </Form.Item>
 

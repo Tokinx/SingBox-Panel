@@ -749,3 +749,51 @@ func TestOrchestratorAutoSyncFirewallPorts(t *testing.T) {
 		t.Fatalf("observe mode should not sync firewall, got %+v", *cmds)
 	}
 }
+
+func TestValidateFirewallRuleSpecInboundPortOnly(t *testing.T) {
+	valid := protocol.FirewallRuleSpec{
+		Action:   protocol.FirewallActionAllow,
+		Protocol: protocol.FirewallProtocolTCP,
+		Port:     "443",
+	}
+	if err := validateFirewallRuleSpec(&valid); err != nil {
+		t.Fatalf("expected valid inbound port rule, got %v", err)
+	}
+	if valid.Direction != protocol.FirewallDirectionIn {
+		t.Fatalf("expected empty direction to default to in, got %q", valid.Direction)
+	}
+
+	invalidCases := []struct {
+		name string
+		spec protocol.FirewallRuleSpec
+	}{
+		{
+			name: "outbound rejected",
+			spec: protocol.FirewallRuleSpec{Direction: protocol.FirewallDirectionOut, Action: protocol.FirewallActionDeny, Protocol: protocol.FirewallProtocolTCP, Port: "25"},
+		},
+		{
+			name: "forward rejected",
+			spec: protocol.FirewallRuleSpec{Direction: protocol.FirewallDirectionForward, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolTCP, Port: "80"},
+		},
+		{
+			name: "icmp rejected",
+			spec: protocol.FirewallRuleSpec{Direction: protocol.FirewallDirectionIn, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolICMP},
+		},
+		{
+			name: "any protocol rejected",
+			spec: protocol.FirewallRuleSpec{Direction: protocol.FirewallDirectionIn, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolAny, Port: "443"},
+		},
+		{
+			name: "empty port rejected even with source",
+			spec: protocol.FirewallRuleSpec{Direction: protocol.FirewallDirectionIn, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolTCP, Source: "10.0.0.0/8"},
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.spec
+			if err := validateFirewallRuleSpec(&s); err == nil {
+				t.Fatalf("expected validation error for %+v", tc.spec)
+			}
+		})
+	}
+}

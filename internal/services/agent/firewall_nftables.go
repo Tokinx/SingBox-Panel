@@ -278,6 +278,10 @@ func parseNFTRule(r nftJSONRule, ch nftJSONChain) protocol.FirewallRule {
 		dir = protocol.FirewallDirectionOut
 	case "forward":
 		dir = protocol.FirewallDirectionForward
+	case "":
+		if ch.Name != nftSingboxChain {
+			dir = protocol.FirewallDirectionForward
+		}
 	}
 
 	family := r.Family
@@ -305,6 +309,9 @@ func parseNFTRule(r nftJSONRule, ch nftJSONChain) protocol.FirewallRule {
 	isBaseline := false
 
 	for _, ex := range r.Expr {
+		if _, ok := ex["counter"]; ok {
+			continue
+		}
 		if _, ok := ex["accept"]; ok {
 			rule.Action = protocol.FirewallActionAllow
 			rawParts = append(rawParts, "accept")
@@ -397,8 +404,12 @@ func parseNFTRule(r nftJSONRule, ch nftJSONChain) protocol.FirewallRule {
 		if ctMap, ok := left["ct"].(map[string]any); ok {
 			key, _ := ctMap["key"].(string)
 			if key == "state" {
-				isBaseline = true
-				rawParts = append(rawParts, "ct state established,related")
+				if nftCTStateIsBaseline(right) {
+					isBaseline = true
+					rawParts = append(rawParts, "ct state established,related")
+				} else {
+					rawParts = append(rawParts, "ct state new")
+				}
 			} else {
 				complex = true
 			}
@@ -461,9 +472,6 @@ func parseNFTRule(r nftJSONRule, ch nftJSONChain) protocol.FirewallRule {
 		rule.Origin = protocol.FirewallRuleOriginSystem
 		rule.Editable = false
 		rule.Deletable = false
-		if isBaseline {
-			rule.Protected = true
-		}
 	case isPanelComment(r.Comment):
 		rule.Origin = protocol.FirewallRuleOriginPanel
 		rule.Editable = true
@@ -474,6 +482,28 @@ func parseNFTRule(r nftJSONRule, ch nftJSONChain) protocol.FirewallRule {
 		rule.Deletable = true
 	}
 	return rule
+}
+
+func nftCTStateIsBaseline(right any) bool {
+	hasBaselineWord := func(s string) bool {
+		l := strings.ToLower(s)
+		return strings.Contains(l, "established") || strings.Contains(l, "related")
+	}
+	switch v := right.(type) {
+	case string:
+		return hasBaselineWord(v)
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && hasBaselineWord(s) {
+				return true
+			}
+		}
+	case map[string]any:
+		if setVal, ok := v["set"]; ok {
+			return nftCTStateIsBaseline(setVal)
+		}
+	}
+	return false
 }
 
 func extractNFTPort(v any) string {

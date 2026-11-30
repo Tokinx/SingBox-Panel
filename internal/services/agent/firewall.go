@@ -223,14 +223,18 @@ func (fm *firewallManager) inspectLocked(ctx context.Context) (protocol.Firewall
 	}
 
 	if conflictBackends, reason, conflictRules := detectFirewallConflicts(probes, sshPorts); len(conflictBackends) > 0 {
+		filteredConflictRules := make(map[string][]protocol.FirewallRule, len(conflictRules))
+		for k, v := range conflictRules {
+			filteredConflictRules[k] = filterPortRules(v)
+		}
 		snap.Summary.State = protocol.FirewallStateConflict
 		snap.Summary.Backend = conflictBackends[0]
 		snap.Summary.Active = true
 		snap.Summary.CanManage = false
 		snap.Summary.ConflictBackends = conflictBackends
 		snap.Summary.ConflictReason = reason
-		snap.ConflictRules = conflictRules
-		snap.Rules = append([]protocol.FirewallRule{}, conflictRules[string(conflictBackends[0])]...)
+		snap.ConflictRules = filteredConflictRules
+		snap.Rules = append([]protocol.FirewallRule{}, filteredConflictRules[string(conflictBackends[0])]...)
 		snap.RulesetHash = computeRulesetHash(snap)
 		fm.attachPendingTx(&snap.Summary)
 		return snap, nil
@@ -239,7 +243,7 @@ func (fm *firewallManager) inspectLocked(ctx context.Context) (protocol.Firewall
 	activeBackend := selectActiveBackend(probes)
 	if activeBackend != "" {
 		p := probes[activeBackend]
-		rules := markProtectedRules(p.Rules, sshPorts)
+		rules := filterPortRules(markProtectedRules(p.Rules, sshPorts))
 		snap.Summary.State = protocol.FirewallStateActive
 		snap.Summary.Backend = activeBackend
 		snap.Summary.Active = true
@@ -254,7 +258,7 @@ func (fm *firewallManager) inspectLocked(ctx context.Context) (protocol.Firewall
 	inactiveBackend := selectInactiveBackend(probes)
 	if inactiveBackend != "" {
 		p := probes[inactiveBackend]
-		rules := markProtectedRules(p.Rules, sshPorts)
+		rules := filterPortRules(markProtectedRules(p.Rules, sshPorts))
 		snap.Summary.State = protocol.FirewallStateInactive
 		snap.Summary.Backend = inactiveBackend
 		snap.Summary.Active = false
@@ -586,6 +590,33 @@ func normalizeSortedPorts(ports []int) []int {
 	return out
 }
 
+func isManagedPortRule(r protocol.FirewallRule) bool {
+	if r.Direction != protocol.FirewallDirectionIn || strings.TrimSpace(r.Port) == "" {
+		return false
+	}
+	switch r.Action {
+	case protocol.FirewallActionAllow, protocol.FirewallActionDeny, protocol.FirewallActionReject:
+	default:
+		return false
+	}
+	switch r.Protocol {
+	case protocol.FirewallProtocolTCP, protocol.FirewallProtocolUDP, protocol.FirewallProtocolAny:
+		return true
+	default:
+		return false
+	}
+}
+
+func filterPortRules(rules []protocol.FirewallRule) []protocol.FirewallRule {
+	out := make([]protocol.FirewallRule, 0, len(rules))
+	for _, r := range rules {
+		if isManagedPortRule(r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func markProtectedRules(rules []protocol.FirewallRule, sshPorts []int) []protocol.FirewallRule {
 	if len(rules) == 0 {
 		return []protocol.FirewallRule{}
@@ -658,10 +689,11 @@ func computeRulesetHash(snap protocol.FirewallSnapshot) string {
 // ---- Input Validation ----
 
 func validateRuleSpec(spec protocol.FirewallRuleSpec) (protocol.FirewallRuleSpec, error) {
-	switch spec.Direction {
-	case protocol.FirewallDirectionIn, protocol.FirewallDirectionOut, protocol.FirewallDirectionForward:
-	default:
-		return spec, fmt.Errorf("invalid firewall direction %q", spec.Direction)
+	if spec.Direction == "" {
+		spec.Direction = protocol.FirewallDirectionIn
+	}
+	if spec.Direction != protocol.FirewallDirectionIn {
+		return spec, fmt.Errorf("only inbound port rules are managed (got direction %q)", spec.Direction)
 	}
 
 	switch spec.Action {
@@ -671,22 +703,20 @@ func validateRuleSpec(spec protocol.FirewallRuleSpec) (protocol.FirewallRuleSpec
 	}
 
 	switch spec.Protocol {
-	case protocol.FirewallProtocolTCP, protocol.FirewallProtocolUDP, protocol.FirewallProtocolAny, protocol.FirewallProtocolICMP:
+	case protocol.FirewallProtocolTCP, protocol.FirewallProtocolUDP:
 	default:
-		return spec, fmt.Errorf("invalid firewall protocol %q", spec.Protocol)
+		return spec, fmt.Errorf("invalid firewall protocol %q: port rules require tcp or udp", spec.Protocol)
 	}
 
 	spec.Port = strings.TrimSpace(spec.Port)
-	if spec.Port != "" {
-		if spec.Protocol != protocol.FirewallProtocolTCP && spec.Protocol != protocol.FirewallProtocolUDP {
-			return spec, fmt.Errorf("port %q requires tcp or udp protocol", spec.Port)
-		}
-		normalizedPort, err := validatePortExpr(spec.Port)
-		if err != nil {
-			return spec, err
-		}
-		spec.Port = normalizedPort
+	if spec.Port == "" {
+		return spec, fmt.Errorf("port is required for inbound port rule")
 	}
+	normalizedPort, err := validatePortExpr(spec.Port)
+	if err != nil {
+		return spec, err
+	}
+	spec.Port = normalizedPort
 
 	spec.Source = strings.TrimSpace(spec.Source)
 	inferredFamily := ""

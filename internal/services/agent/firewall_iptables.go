@@ -206,9 +206,14 @@ func parseIPTablesRuleLine(line, family, bin string, idx int) protocol.FirewallR
 
 	dir := protocol.FirewallDirectionIn
 	switch chain {
+	case "INPUT":
+		dir = protocol.FirewallDirectionIn
 	case "OUTPUT":
 		dir = protocol.FirewallDirectionOut
 	case "FORWARD":
+		dir = protocol.FirewallDirectionForward
+	default:
+		// Non-INPUT custom/extension chains (e.g. DOCKER, f2b-*, ufw-*) are not managed inbound port rules.
 		dir = protocol.FirewallDirectionForward
 	}
 
@@ -296,9 +301,6 @@ func parseIPTablesRuleLine(line, family, bin string, idx int) protocol.FirewallR
 			if next == "comment" {
 				i++
 			} else if next == "conntrack" || next == "state" || next == "tcp" || next == "udp" || next == "icmp" || next == "icmp6" || next == "icmpv6" {
-				if next == "conntrack" || next == "state" {
-					isBaseline = true
-				}
 				i++
 			} else {
 				complex = true
@@ -311,7 +313,10 @@ func parseIPTablesRuleLine(line, family, bin string, idx int) protocol.FirewallR
 			}
 		case "--ctstate", "--state":
 			if next != "" {
-				isBaseline = true
+				upper := strings.ToUpper(next)
+				if strings.Contains(upper, "ESTABLISHED") || strings.Contains(upper, "RELATED") {
+					isBaseline = true
+				}
 				i++
 			}
 		case "--icmp-type", "--icmpv6-type":
@@ -335,9 +340,6 @@ func parseIPTablesRuleLine(line, family, bin string, idx int) protocol.FirewallR
 		rule.Origin = protocol.FirewallRuleOriginSystem
 		rule.Editable = false
 		rule.Deletable = false
-		if isBaseline {
-			rule.Protected = true
-		}
 	case isPanelComment(rule.Comment):
 		rule.Origin = protocol.FirewallRuleOriginPanel
 		rule.Editable = true
@@ -448,6 +450,9 @@ func (d *iptablesDriver) appendOrInsertBeforeDrop(ctx context.Context, bin, chai
 }
 
 func (d *iptablesDriver) UpsertRule(ctx context.Context, existing *protocol.FirewallRule, spec protocol.FirewallRuleSpec) error {
+	if spec.Direction != protocol.FirewallDirectionIn {
+		return fmt.Errorf("iptables rule management only supports inbound port rules (got %q)", spec.Direction)
+	}
 	if existing != nil {
 		oldBin := "iptables"
 		if existing.Family == "ipv6" {

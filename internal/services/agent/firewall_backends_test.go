@@ -92,17 +92,14 @@ func TestUFWBackendAddBeforeDeleteAndSyncPorts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	if len(snap.Rules) != 4 {
-		t.Fatalf("expected 4 rules, got %d", len(snap.Rules))
+	if len(snap.Rules) != 3 {
+		t.Fatalf("expected 3 inbound port rules (OUT rule filtered), got %d: %+v", len(snap.Rules), snap.Rules)
 	}
 	if snap.Rules[0].Origin != protocol.FirewallRuleOriginPanel || !snap.Rules[0].Protected {
 		t.Fatalf("rule 0 should be protected panel SSH: %+v", snap.Rules[0])
 	}
 	if snap.Rules[2].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[2].Editable {
 		t.Fatalf("rule 2 should be editable user rule: %+v", snap.Rules[2])
-	}
-	if snap.Rules[3].Origin != protocol.FirewallRuleOriginSystem || snap.Rules[3].Editable || snap.Rules[3].Deletable {
-		t.Fatalf("rule 3 (OUT) should be read-only system rule: %+v", snap.Rules[3])
 	}
 
 	// Update user rule 3 (8080/tcp -> 8443/tcp): must add new rule BEFORE deleting old rule.
@@ -214,20 +211,20 @@ func TestNFTablesDriverNoGlobalFlushAndPrevalidates(t *testing.T) {
 	if snap.Summary.Backend != protocol.FirewallBackendNftables || snap.Summary.DefaultInboundPolicy != "deny" {
 		t.Fatalf("unexpected nftables summary: %+v", snap.Summary)
 	}
-	if !snap.Rules[0].Protected || snap.Rules[0].Origin != protocol.FirewallRuleOriginSystem {
-		t.Fatalf("expected lo rule to be protected system rule: %+v", snap.Rules[0])
+	if len(snap.Rules) != 2 {
+		t.Fatalf("expected only 2 inbound port rules (lo/ct baseline rules filtered), got %d: %+v", len(snap.Rules), snap.Rules)
 	}
-	if !snap.Rules[2].Protected || snap.Rules[2].Origin != protocol.FirewallRuleOriginPanel {
-		t.Fatalf("expected SSH rule to be protected panel rule: %+v", snap.Rules[2])
+	if !snap.Rules[0].Protected || snap.Rules[0].Origin != protocol.FirewallRuleOriginPanel {
+		t.Fatalf("expected SSH rule to be protected panel rule: %+v", snap.Rules[0])
 	}
-	if snap.Rules[3].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[3].Editable {
-		t.Fatalf("expected 8080 rule to be editable user rule: %+v", snap.Rules[3])
+	if snap.Rules[1].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[1].Editable {
+		t.Fatalf("expected 8080 rule to be editable user rule: %+v", snap.Rules[1])
 	}
 
 	// Update user rule: must pre-validate with nft -c -f - before nft -f -.
 	scripts = nil
 	if _, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
-		RuleID:       snap.Rules[3].ID,
+		RuleID:       snap.Rules[1].ID,
 		ExpectedHash: snap.RulesetHash,
 		Spec: protocol.FirewallRuleSpec{
 			Direction: protocol.FirewallDirectionIn,
@@ -343,22 +340,18 @@ func TestIPTablesBackendDualStackWaitAndExactSpecDelete(t *testing.T) {
 		t.Fatalf("expected iptables backend, got %s", snap.Summary.Backend)
 	}
 
-	// Find the user rule (5353/udp) and delete by exact spec.
+	// Find the user rule (5353/udp) and confirm DOCKER-USER non-INPUT rules are filtered out.
 	var userRule protocol.FirewallRule
-	var dockerRule protocol.FirewallRule
 	for _, r := range snap.Rules {
 		if r.Port == "5353" {
 			userRule = r
 		}
 		if r.Chain == "DOCKER-USER" {
-			dockerRule = r
+			t.Fatalf("DOCKER-USER rule should be filtered out from managed inbound port rules: %+v", r)
 		}
 	}
 	if userRule.ID == "" || !userRule.Deletable || userRule.Origin != protocol.FirewallRuleOriginUser {
 		t.Fatalf("expected editable user rule for 5353, got %+v", userRule)
-	}
-	if dockerRule.ID == "" || dockerRule.Origin != protocol.FirewallRuleOriginSystem || dockerRule.Deletable {
-		t.Fatalf("expected read-only system rule for DOCKER-USER, got %+v", dockerRule)
 	}
 
 	if _, err := fm.DeleteRule(ctx, protocol.FirewallDeleteRuleCmd{
@@ -657,7 +650,7 @@ func TestVerifierFixesRegressionSuite(t *testing.T) {
 		}
 	})
 
-	t.Run("iptables UpsertRule direction change targets new chain and deletes from old chain", func(t *testing.T) {
+	t.Run("iptables rejects non-inbound direction and allows inbound action update", func(t *testing.T) {
 		h, env := newMockFirewallHost(t)
 		h.bins["iptables"] = true
 		h.bins["sshd"] = true
@@ -667,9 +660,6 @@ func TestVerifierFixesRegressionSuite(t *testing.T) {
 			"-A INPUT -p tcp --dport 22 -j ACCEPT",
 			"-A INPUT -p tcp --dport 8080 -j ACCEPT",
 		}
-		outputLines := []string{
-			"-P OUTPUT ACCEPT",
-		}
 		h.handler = func(_, name string, args ...string) (string, error) {
 			key := name + " " + strings.Join(args, " ")
 			switch {
@@ -678,19 +668,12 @@ func TestVerifierFixesRegressionSuite(t *testing.T) {
 			case key == "iptables --version":
 				return "iptables v1.8.9 (legacy)", nil
 			case key == "iptables -w 5 -S":
-				return strings.Join(append(append([]string{}, inputLines...), outputLines...), "\n"), nil
+				return strings.Join(append([]string{"-P OUTPUT ACCEPT"}, inputLines...), "\n"), nil
 			case key == "iptables -w 5 -S INPUT":
 				return strings.Join(inputLines, "\n"), nil
-			case key == "iptables -w 5 -S OUTPUT":
-				return strings.Join(outputLines, "\n"), nil
 			case name == "iptables" && slices.Contains(args, "-A"):
-				chain := args[3]
 				line := "-A " + strings.Join(args[3:], " ")
-				if chain == "OUTPUT" {
-					outputLines = append(outputLines, line)
-				} else {
-					inputLines = append(inputLines, line)
-				}
+				inputLines = append(inputLines, line)
 				return "", nil
 			case name == "iptables" && slices.Contains(args, "-D"):
 				chain := args[3]
@@ -728,14 +711,175 @@ func TestVerifierFixesRegressionSuite(t *testing.T) {
 				Protocol:  protocol.FirewallProtocolTCP,
 				Port:      "8080",
 			},
-		}); err != nil {
-			t.Fatalf("UpsertRule direction change: %v", err)
+		}); err == nil || !strings.Contains(err.Error(), "inbound") {
+			t.Fatalf("expected non-inbound direction to be rejected, got: %v", err)
 		}
-		if !h.hasCmd("iptables -w 5 -A OUTPUT -p tcp --dport 8080 -j DROP") {
-			t.Fatalf("expected new rule added to OUTPUT chain, cmds=%+v", h.cmds)
+
+		if _, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+			RuleID:       targetRule.ID,
+			ExpectedHash: snap.RulesetHash,
+			Spec: protocol.FirewallRuleSpec{
+				Direction: protocol.FirewallDirectionIn,
+				Action:    protocol.FirewallActionDeny,
+				Protocol:  protocol.FirewallProtocolTCP,
+				Port:      "8080",
+			},
+		}); err != nil {
+			t.Fatalf("UpsertRule inbound action update: %v", err)
+		}
+		if !h.hasCmd("iptables -w 5 -A INPUT -p tcp --dport 8080 -j DROP") {
+			t.Fatalf("expected new DROP rule added to INPUT chain, cmds=%+v", h.cmds)
 		}
 		if !h.hasCmd("iptables -w 5 -D INPUT -p tcp --dport 8080 -j ACCEPT") {
-			t.Fatalf("expected old rule deleted from INPUT chain, cmds=%+v", h.cmds)
+			t.Fatalf("expected old ACCEPT rule deleted from INPUT chain, cmds=%+v", h.cmds)
+		}
+	})
+}
+
+func TestPortRuleScopingAndStateNewParsing(t *testing.T) {
+	t.Run("nftables_counter_and_ct_state_new_are_editable_and_non_port_rules_filtered", func(t *testing.T) {
+		h, env := newMockFirewallHost(t)
+		h.bins["nft"] = true
+		h.bins["sshd"] = true
+
+		nftDoc := map[string]any{
+			"nftables": []any{
+				map[string]any{"metainfo": map[string]any{"version": "1.0.9"}},
+				map[string]any{"table": map[string]any{"family": "inet", "name": "filter"}},
+				map[string]any{"chain": map[string]any{"family": "inet", "table": "filter", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}},
+				map[string]any{"chain": map[string]any{"family": "inet", "table": "filter", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}},
+				map[string]any{"chain": map[string]any{"family": "inet", "table": "filter", "name": "output", "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+				map[string]any{"rule": map[string]any{
+					"family": "inet", "table": "filter", "chain": "input", "handle": 1,
+					"expr": []any{
+						map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "lo"}},
+						map[string]any{"accept": nil},
+					},
+				}},
+				map[string]any{"rule": map[string]any{
+					"family": "inet", "table": "filter", "chain": "input", "handle": 2,
+					"expr": []any{
+						map[string]any{"match": map[string]any{"op": "in", "left": map[string]any{"ct": map[string]any{"key": "state"}}, "right": []any{"established", "related"}}},
+						map[string]any{"accept": nil},
+					},
+				}},
+				map[string]any{"rule": map[string]any{
+					"family": "inet", "table": "filter", "chain": "input", "handle": 3,
+					"expr": []any{
+						map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"payload": map[string]any{"protocol": "ip", "field": "saddr"}}, "right": map[string]any{"prefix": map[string]any{"addr": "172.17.0.0", "len": 16}}}},
+						map[string]any{"accept": nil},
+					},
+				}},
+				map[string]any{"rule": map[string]any{
+					"family": "inet", "table": "filter", "chain": "forward", "handle": 4,
+					"expr": []any{map[string]any{"accept": nil}},
+				}},
+				map[string]any{"rule": map[string]any{
+					"family": "inet", "table": "filter", "chain": "output", "handle": 5,
+					"expr": []any{map[string]any{"accept": nil}},
+				}},
+				map[string]any{"rule": map[string]any{
+					"family": "inet", "table": "filter", "chain": "input", "handle": 6,
+					"expr": []any{
+						map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"payload": map[string]any{"protocol": "tcp", "field": "dport"}}, "right": 22}},
+						map[string]any{"match": map[string]any{"op": "in", "left": map[string]any{"ct": map[string]any{"key": "state"}}, "right": "new"}},
+						map[string]any{"counter": map[string]any{"packets": 10, "bytes": 600}},
+						map[string]any{"accept": nil},
+					},
+				}},
+				map[string]any{"rule": map[string]any{
+					"family": "inet", "table": "filter", "chain": "input", "handle": 7,
+					"expr": []any{
+						map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"payload": map[string]any{"protocol": "tcp", "field": "dport"}}, "right": 443}},
+						map[string]any{"counter": map[string]any{"packets": 42, "bytes": 4096}},
+						map[string]any{"accept": nil},
+					},
+				}},
+			},
+		}
+		rawNFT, _ := json.Marshal(nftDoc)
+		h.handler = func(_, name string, args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case name == "sshd" && joined == "-T":
+				return "port 22\n", nil
+			case name == "nft" && joined == "-j list ruleset":
+				return string(rawNFT), nil
+			}
+			return "", nil
+		}
+
+		fm := newFirewallManagerWithEnv(env)
+		snap, err := fm.Snapshot(context.Background())
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+		if len(snap.Rules) != 2 {
+			t.Fatalf("expected exactly 2 port rules, got %d: %+v", len(snap.Rules), snap.Rules)
+		}
+		if snap.Rules[0].Port != "22" || snap.Rules[0].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[0].Editable || !snap.Rules[0].Protected {
+			t.Fatalf("unexpected rule 22 classification: %+v", snap.Rules[0])
+		}
+		if snap.Rules[1].Port != "443" || snap.Rules[1].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[1].Editable || snap.Rules[1].Protected {
+			t.Fatalf("unexpected rule 443 classification: %+v", snap.Rules[1])
+		}
+	})
+
+	t.Run("iptables_state_new_is_editable_and_non_port_rules_filtered", func(t *testing.T) {
+		h, env := newMockFirewallHost(t)
+		h.bins["iptables"] = true
+		h.bins["sshd"] = true
+
+		h.handler = func(_, name string, args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case name == "sshd" && joined == "-T":
+				return "port 22\n", nil
+			case name == "iptables" && joined == "--version":
+				return "iptables v1.8.9 (nf_tables)", nil
+			case name == "iptables" && joined == "-w 5 -S":
+				return strings.Join([]string{
+					"-P INPUT DROP",
+					"-P FORWARD DROP",
+					"-P OUTPUT ACCEPT",
+					"-A INPUT -i lo -j ACCEPT",
+					"-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+					"-A INPUT -s 172.17.0.0/16 -j ACCEPT",
+					"-A INPUT -p icmp -j ACCEPT",
+					"-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT",
+					"-A INPUT -p tcp -m conntrack --ctstate NEW --dport 443 -j ACCEPT",
+					"-A FORWARD -j DOCKER-USER",
+				}, "\n"), nil
+			}
+			return "", nil
+		}
+
+		fm := newFirewallManagerWithEnv(env)
+		snap, err := fm.Snapshot(context.Background())
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+		if len(snap.Rules) != 2 {
+			t.Fatalf("expected 2 inbound port rules, got %d: %+v", len(snap.Rules), snap.Rules)
+		}
+		if snap.Rules[0].Port != "22" || snap.Rules[0].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[0].Editable || !snap.Rules[0].Protected {
+			t.Fatalf("unexpected iptables rule 22: %+v", snap.Rules[0])
+		}
+		if snap.Rules[1].Port != "443" || snap.Rules[1].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[1].Editable || snap.Rules[1].Protected {
+			t.Fatalf("unexpected iptables rule 443: %+v", snap.Rules[1])
+		}
+	})
+
+	t.Run("validation_rejects_empty_port_non_inbound_and_icmp", func(t *testing.T) {
+		for _, spec := range []protocol.FirewallRuleSpec{
+			{Direction: protocol.FirewallDirectionOut, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolTCP, Port: "80"},
+			{Direction: protocol.FirewallDirectionIn, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolTCP, Port: ""},
+			{Direction: protocol.FirewallDirectionIn, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolICMP, Port: ""},
+			{Direction: protocol.FirewallDirectionIn, Action: protocol.FirewallActionAllow, Protocol: protocol.FirewallProtocolAny, Port: "443"},
+		} {
+			if _, err := validateRuleSpec(spec); err == nil {
+				t.Fatalf("expected validation error for spec %+v", spec)
+			}
 		}
 	})
 }

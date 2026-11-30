@@ -870,10 +870,11 @@ func validateFirewallRuleSpec(spec *protocol.FirewallRuleSpec) error {
 		return fmt.Errorf("rule spec required")
 	}
 	spec.Direction = protocol.FirewallDirection(strings.ToLower(strings.TrimSpace(string(spec.Direction))))
-	switch spec.Direction {
-	case protocol.FirewallDirectionIn, protocol.FirewallDirectionOut, protocol.FirewallDirectionForward:
-	default:
-		return fmt.Errorf("无效方向 %q，仅支持 in、out 或 forward", spec.Direction)
+	if spec.Direction == "" {
+		spec.Direction = protocol.FirewallDirectionIn
+	}
+	if spec.Direction != protocol.FirewallDirectionIn {
+		return fmt.Errorf("无效方向 %q，面板仅支持入站 (in) 端口规则", spec.Direction)
 	}
 
 	spec.Action = protocol.FirewallAction(strings.ToLower(strings.TrimSpace(string(spec.Action))))
@@ -885,9 +886,9 @@ func validateFirewallRuleSpec(spec *protocol.FirewallRuleSpec) error {
 
 	spec.Protocol = protocol.FirewallProtocol(strings.ToLower(strings.TrimSpace(string(spec.Protocol))))
 	switch spec.Protocol {
-	case protocol.FirewallProtocolTCP, protocol.FirewallProtocolUDP, protocol.FirewallProtocolAny, protocol.FirewallProtocolICMP:
+	case protocol.FirewallProtocolTCP, protocol.FirewallProtocolUDP:
 	default:
-		return fmt.Errorf("无效协议 %q，仅支持 tcp、udp、any 或 icmp", spec.Protocol)
+		return fmt.Errorf("无效协议 %q，端口规则仅支持 tcp 或 udp", spec.Protocol)
 	}
 
 	spec.Source = strings.TrimSpace(spec.Source)
@@ -933,21 +934,14 @@ func validateFirewallRuleSpec(spec *protocol.FirewallRuleSpec) error {
 	}
 
 	spec.Port = strings.TrimSpace(spec.Port)
-	if spec.Protocol == protocol.FirewallProtocolICMP {
-		if spec.Port != "" {
-			return fmt.Errorf("ICMP 协议不支持指定端口")
-		}
-	} else if spec.Port == "" {
-		if (spec.Protocol == protocol.FirewallProtocolTCP || spec.Protocol == protocol.FirewallProtocolUDP) && spec.Source == "" {
-			return fmt.Errorf("%s 协议规则必须指定端口或来源 CIDR", spec.Protocol)
-		}
-	} else {
-		normalizedPort, err := validateAndNormalizePortSpec(spec.Port)
-		if err != nil {
-			return err
-		}
-		spec.Port = normalizedPort
+	if spec.Port == "" {
+		return fmt.Errorf("入站端口规则必须指定端口或端口范围")
 	}
+	normalizedPort, err := validateAndNormalizePortSpec(spec.Port)
+	if err != nil {
+		return err
+	}
+	spec.Port = normalizedPort
 
 	if err := validateFirewallComment(spec.Comment); err != nil {
 		return err

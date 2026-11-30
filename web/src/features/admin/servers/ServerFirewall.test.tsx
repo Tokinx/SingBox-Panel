@@ -529,8 +529,8 @@ describe('ServerFirewall states and workflows', () => {
     expect((screen.getByRole('button', { name: '新增规则' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '一键放行缺失端口' }) as HTMLButtonElement).disabled).toBe(true)
 
-    // Filter to system rules and expand raw rule
-    fireEvent.click(screen.getByRole('tab', { name: /系统只读/ }))
+    // Filter to read-only port rules and expand raw rule
+    fireEvent.click(screen.getByRole('tab', { name: /只读端口/ }))
     expect(screen.queryByText('singbox-panel:vless-443')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '查看原文 sys-docker' }))
     expect(screen.getByTestId('rule-raw-sys-docker').textContent).toContain('Chain DOCKER-USER')
@@ -560,9 +560,14 @@ describe('ServerFirewall states and workflows', () => {
       }),
     )
 
-    // Add a new rule
+    // Add a new rule (no direction selector, port required)
     fireEvent.click(screen.getByRole('button', { name: '新增规则' }))
-    expect(await screen.findByText('新增防火墙规则')).toBeTruthy()
+    expect(await screen.findByText('新增入站端口规则')).toBeTruthy()
+    expect(screen.queryByLabelText('规则方向')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '添加规则' }))
+    expect(await screen.findByText('请输入端口或端口范围（如 443 或 10000:20000）')).toBeTruthy()
+    expect(createFirewallRule).not.toHaveBeenCalled()
+
     fireEvent.change(screen.getByLabelText('端口或范围'), { target: { value: '8080' } })
     fireEvent.change(screen.getByLabelText('来源 IP / CIDR'), { target: { value: '10.0.0.0/8' } })
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'panel-admin' } })
@@ -666,7 +671,7 @@ describe('ServerFirewall states and workflows', () => {
 
     expect(await screen.findByText('singbox-panel:vless-443')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '编辑规则 panel-443' }))
-    expect(await screen.findByText('编辑防火墙规则')).toBeTruthy()
+    expect(await screen.findByText('编辑入站端口规则')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('端口或范围'), { target: { value: '8443' } })
     fireEvent.click(screen.getByRole('button', { name: '保存规则' }))
 
@@ -737,5 +742,28 @@ describe('ServerFirewall states and workflows', () => {
     })
 
     expect(getServerFirewall).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides read-only filter tab when all rules are editable port rules and limits protocol options to TCP/UDP', async () => {
+    const portOnlyRules = sampleRules.filter((r) => r.origin !== 'system')
+    vi.mocked(getServerFirewall).mockResolvedValue(
+      makeActiveResponse({
+        firewall_mode: 'managed',
+        snapshot: {
+          ...makeActiveResponse().snapshot!,
+          rules: portOnlyRules,
+        },
+      }),
+    )
+
+    renderFirewallStandalone({ ...baseServer, firewall_mode: 'managed' })
+    expect(await screen.findByText('singbox-panel:vless-443')).toBeTruthy()
+    expect(screen.queryByRole('tab', { name: /只读端口/ })).toBeNull()
+    expect(screen.getByRole('tab', { name: /已有端口规则/ })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '新增规则' }))
+    expect(await screen.findByText('新增入站端口规则')).toBeTruthy()
+    expect(screen.queryByText('ICMP')).toBeNull()
+    expect(screen.queryByText('任意 (any)')).toBeNull()
   })
 })
