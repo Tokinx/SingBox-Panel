@@ -59,7 +59,6 @@ import { RuleForm } from './RoutingForms'
 import { ConfigEditorModal, ImportPreviewModal, InstallSingboxModal, ServerEditModal, normalizeServerFormValues, serverFormInitialValues } from './ServerDialogs'
 import { NodeFormatsExportModal } from './NodeFormatsModal'
 import { ServerOverviewCard } from './ServerOverviewCard'
-import ServerFirewall from './ServerFirewall'
 import ServerTraffic from './ServerTraffic'
 import Logs from '../logs/Logs'
 import { copyToClipboard, formatBytes } from '../../../util'
@@ -78,7 +77,7 @@ function ProtocolTag({ type }: { type: string }) {
   return <span className="ui-tag">{PROTOCOL_LABELS[type.trim().toLowerCase()] || type}</span>
 }
 
-const DETAIL_SECTIONS = ['inbounds', 'forwards', 'rules', 'firewall', 'logs'] as const
+const DETAIL_SECTIONS = ['inbounds', 'forwards', 'rules', 'logs'] as const
 type DetailSection = typeof DETAIL_SECTIONS[number]
 
 function indexTrafficSeries<T extends { tag: string; upload: number; download: number }>(
@@ -945,23 +944,6 @@ export default function ServerDetail() {
   const getInboundTraffic = (ib: Inbound) => portTraffic.byId.get(ib.id) ?? portTraffic.byTag.get(ib.tag)
   const getForwardTraffic = (fwd: PortForward) => forwardTraffic.byId.get(fwd.id) ?? forwardTraffic.byTag.get(fwd.tag)
 
-  const handleFirewallServerUpdated = useCallback((patch?: Partial<Server>) => {
-    if (patch) {
-      setServer((prev) => {
-        if (!prev) return prev
-        const keys = Object.keys(patch) as (keyof Server)[]
-        const changed = keys.some((key) => prev[key] !== patch[key])
-        return changed ? { ...prev, ...patch } : prev
-      })
-      return
-    }
-    if (currentSIDRef.current !== sid) return
-    setTrafficReloadKey((value) => value + 1)
-    void load().catch((error) => {
-      if (!isCanceledRequest(error)) message.error(errMsg(error))
-    })
-  }, [load, sid])
-
   if (!server) {
     if (pageLoading) return <ServerDetailSkeleton />
     return <RequestState loading={false} error={loadError} hasData={false} onRetry={loadCurrentServer}><span /></RequestState>
@@ -976,7 +958,6 @@ export default function ServerDetail() {
     inbounds: <Button type="primary" icon={<Plus />} disabled={rawMode} onClick={() => { setEditing(null); setFormOpen(true) }}>新增入站</Button>,
     forwards: <Button type="primary" icon={<Plus />} disabled={rawMode} onClick={() => { setForwardEditing(null); setForwardOpen(true) }}>新增转发</Button>,
     rules: <Button type="primary" icon={<Plus />} disabled={rawMode} onClick={() => { setRuleEditing(null); setRuleOpen(true) }}>新增规则</Button>,
-    firewall: null,
     logs: null,
   }
   const rowActions = (onEdit: () => void, onDelete: () => void, label: string, onView?: () => void) => (
@@ -1247,7 +1228,6 @@ export default function ServerDetail() {
     inbounds: inboundTable,
     forwards: forwardTable,
     rules: rulesTable,
-    firewall: <ServerFirewall key={`firewall-${sid}`} server={server} onServerUpdated={handleFirewallServerUpdated} />,
     logs: <Logs key={sid} serverId={sid} serverOnline={server.online} />,
   }
 
@@ -1296,7 +1276,6 @@ export default function ServerDetail() {
           { key: 'inbounds', label: '入站', count: server.inbounds?.length || 0 },
           { key: 'forwards', label: '转发', count: forwards.length },
           { key: 'rules', label: '路由', count: rules.length },
-          { key: 'firewall', label: '防火墙' },
           { key: 'logs', label: '日志' },
         ]}
       />

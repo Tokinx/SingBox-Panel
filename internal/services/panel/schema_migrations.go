@@ -408,8 +408,15 @@ var applicationMigrations = []schemaMigration{
 	},
 	{
 		version: 39,
-		name:    "server firewall state and settings",
-		up:      func(tx *gorm.DB) error { return tx.AutoMigrate(&model.Server{}) },
+		name:    "removed host firewall schema compatibility",
+		up: func(tx *gorm.DB) error {
+			// Version 39 was briefly used by the removed host firewall feature
+			// (v1.0.14-v1.0.16). Keep the migration number recognized so databases
+			// that already applied it remain compatible. Any obsolete columns on
+			// servers are harmless and intentionally left in place instead of
+			// performing destructive DDL.
+			return nil
+		},
 	},
 }
 
@@ -468,7 +475,7 @@ var migrationReplaySafe = map[uint]bool{
 	36: true,  // AutoMigrate adds server public_ipv6 column
 	37: true,  // AutoMigrate adds server ipv6_mode and address_v6 columns
 	38: true,  // AutoMigrate adds user inbound_ipv6_ids column
-	39: true,  // AutoMigrate adds server firewall state and settings columns
+	39: true,  // no-op compatibility migration
 }
 
 func migratePortForwards(db *gorm.DB) error {

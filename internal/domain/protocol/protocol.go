@@ -28,17 +28,9 @@ const (
 	CmdTestOutbound     MessageType = "test_outbound"
 	CmdGetLogs          MessageType = "get_logs"
 	CmdStreamLogs       MessageType = "stream_logs"
-	CmdUninstallSingbox   MessageType = "uninstall_singbox"
-	CmdUninstallAgent     MessageType = "uninstall_agent"
-	CmdFirewallGet        MessageType = "firewall_get"
-	CmdFirewallUpsertRule MessageType = "firewall_upsert_rule"
-	CmdFirewallDeleteRule MessageType = "firewall_delete_rule"
-	CmdFirewallSyncPorts  MessageType = "firewall_sync_ports"
-	CmdFirewallSetState   MessageType = "firewall_set_state"
-	CmdFirewallInstall    MessageType = "firewall_install"
-	CmdFirewallConfirm    MessageType = "firewall_confirm"
-	CmdFirewallRollback   MessageType = "firewall_rollback"
-	EvtTrafficAck         MessageType = "traffic_ack"
+	CmdUninstallSingbox MessageType = "uninstall_singbox"
+	CmdUninstallAgent   MessageType = "uninstall_agent"
+	EvtTrafficAck       MessageType = "traffic_ack"
 
 	// Agent -> Panel events.
 	EvtRegister      MessageType = "register"
@@ -170,10 +162,9 @@ type RegisterEvt struct {
 	Kernel           string `json:"kernel"`
 	PublicIP         string `json:"public_ip,omitempty"`
 	PublicIPv6       string `json:"public_ipv6,omitempty"`
-	SingboxInstalled bool             `json:"singbox_installed"`
-	SingboxVersion   string           `json:"singbox_version,omitempty"`
-	PanelURL         string           `json:"panel_url,omitempty"`
-	Firewall         *FirewallSummary `json:"firewall,omitempty"`
+	SingboxInstalled bool   `json:"singbox_installed"`
+	SingboxVersion   string `json:"singbox_version,omitempty"`
+	PanelURL         string `json:"panel_url,omitempty"`
 }
 
 // HeartbeatEvt is sent periodically.
@@ -293,10 +284,9 @@ type StatusData struct {
 	PublicIP         string         `json:"public_ip,omitempty"`
 	PublicIPv6       string         `json:"public_ipv6,omitempty"`
 	Load1            float64        `json:"load1,omitempty"`
-	MemUsed          uint64           `json:"mem_used,omitempty"`
-	MemTotal         uint64           `json:"mem_total,omitempty"`
-	Uptime           int64            `json:"uptime,omitempty"`
-	Firewall         *FirewallSummary `json:"firewall,omitempty"`
+	MemUsed          uint64         `json:"mem_used,omitempty"`
+	MemTotal         uint64         `json:"mem_total,omitempty"`
+	Uptime           int64          `json:"uptime,omitempty"`
 }
 
 // ConfigData is the Data payload of a get_config command_result: the current

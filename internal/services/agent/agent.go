@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,8 +30,6 @@ type Agent struct {
 	client    *Client
 	traffic   *trafficSampler
 	logStream *logStreamer
-	fwMu      sync.Mutex
-	firewall  *firewallManager
 	// Only one delta-bearing report may be queued until its write completes.
 	trafficReportInFlight atomic.Bool
 }
@@ -43,7 +40,6 @@ func New(cfg Config) *Agent {
 		cfg:       cfg,
 		traffic:   newTrafficSampler(),
 		logStream: newLogStreamer(),
-		firewall:  newFirewallManager(),
 	}
 	a.client = NewClient(cfg.PanelURL, cfg.Token, cfg.Insecure)
 	a.client.Register = a.register
@@ -70,33 +66,12 @@ func (a *Agent) Run(ctx context.Context) {
 	// heartbeat. This lets the panel capture short-lived rate spikes without
 	// bloating the heartbeat payload.
 	go a.trafficReportLoop(ctx)
-	// Ensure log stream and firewall timers stop when the agent exits.
+	// Ensure log stream stops when the agent exits.
 	go func() {
 		<-ctx.Done()
 		a.logStream.stop()
-		a.fw().close()
 	}()
 	a.client.Run(ctx)
-}
-
-func (a *Agent) fw() *firewallManager {
-	a.fwMu.Lock()
-	defer a.fwMu.Unlock()
-	if a.firewall == nil {
-		a.firewall = newFirewallManager()
-	}
-	return a.firewall
-}
-
-func (a *Agent) sendProgress(ctx context.Context, id, line, stream string) {
-	if a.client == nil {
-		return
-	}
-	a.client.SendEventForContext(ctx, protocol.EvtProgress, id, protocol.ProgressEvt{
-		ID:     id,
-		Line:   line,
-		Stream: stream,
-	})
 }
 
 // trafficReportLoop sends a TrafficEvt every 3 seconds. The heartbeat still
@@ -150,7 +125,6 @@ func (a *Agent) register() protocol.RegisterEvt {
 		SingboxInstalled: installed,
 		SingboxVersion:   ver,
 		PanelURL:         a.cfg.PanelURL,
-		Firewall:         a.fw().Summary(ctx),
 	}
 }
 
@@ -158,11 +132,7 @@ func commandMutates(t protocol.MessageType) bool {
 	switch t {
 	case protocol.CmdInstallSingbox, protocol.CmdApplyConfig,
 		protocol.CmdServiceAction, protocol.CmdUpdateAgent,
-		protocol.CmdUninstallSingbox, protocol.CmdUninstallAgent,
-		protocol.CmdFirewallUpsertRule, protocol.CmdFirewallDeleteRule,
-		protocol.CmdFirewallSyncPorts, protocol.CmdFirewallSetState,
-		protocol.CmdFirewallInstall, protocol.CmdFirewallConfirm,
-		protocol.CmdFirewallRollback:
+		protocol.CmdUninstallSingbox, protocol.CmdUninstallAgent:
 		return true
 	default:
 		return false
@@ -175,16 +145,9 @@ func commandTimeout(t protocol.MessageType) time.Duration {
 	switch t {
 	case protocol.CmdInstallSingbox:
 		return 5*time.Minute + 30*time.Second
-	case protocol.CmdFirewallInstall:
-		return 3 * time.Minute
 	case protocol.CmdApplyConfig:
 		return 50 * time.Second
 	case protocol.CmdServiceAction:
-		return 25 * time.Second
-	case protocol.CmdFirewallGet, protocol.CmdFirewallUpsertRule,
-		protocol.CmdFirewallDeleteRule, protocol.CmdFirewallSyncPorts,
-		protocol.CmdFirewallSetState, protocol.CmdFirewallConfirm,
-		protocol.CmdFirewallRollback:
 		return 25 * time.Second
 	case protocol.CmdUpdateAgent:
 		return 2*time.Minute + 30*time.Second
@@ -340,7 +303,6 @@ func (a *Agent) onCommand(ctx context.Context, env protocol.Envelope) protocol.C
 			MemUsed:          si.MemUsed,
 			MemTotal:         si.MemTotal,
 			Uptime:           si.Uptime,
-			Firewall:         a.fw().Summary(ctx),
 		})
 		return protocol.CommandResultEvt{ID: env.ID, OK: true, Data: data}
 
@@ -354,105 +316,9 @@ func (a *Agent) onCommand(ctx context.Context, env protocol.Envelope) protocol.C
 		})
 		return protocol.CommandResultEvt{ID: env.ID, OK: true, Data: data}
 
-	case protocol.CmdFirewallGet:
-		snap, err := a.fw().Snapshot(ctx)
-		if err != nil {
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, snap)
-
-	case protocol.CmdFirewallUpsertRule:
-		var c protocol.FirewallUpsertRuleCmd
-		if err := env.Decode(&c); err != nil {
-			return decodeResult(env.ID, err)
-		}
-		res, err := a.fw().UpsertRule(ctx, c)
-		if err != nil {
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, res)
-
-	case protocol.CmdFirewallDeleteRule:
-		var c protocol.FirewallDeleteRuleCmd
-		if err := env.Decode(&c); err != nil {
-			return decodeResult(env.ID, err)
-		}
-		res, err := a.fw().DeleteRule(ctx, c)
-		if err != nil {
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, res)
-
-	case protocol.CmdFirewallSyncPorts:
-		var c protocol.FirewallSyncPortsCmd
-		if err := env.Decode(&c); err != nil {
-			return decodeResult(env.ID, err)
-		}
-		res, err := a.fw().SyncPorts(ctx, c)
-		if err != nil {
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, res)
-
-	case protocol.CmdFirewallSetState:
-		var c protocol.FirewallSetStateCmd
-		if err := env.Decode(&c); err != nil {
-			return decodeResult(env.ID, err)
-		}
-		res, err := a.fw().SetState(ctx, c)
-		if err != nil {
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, res)
-
-	case protocol.CmdFirewallInstall:
-		var c protocol.FirewallInstallCmd
-		if err := env.Decode(&c); err != nil {
-			return decodeResult(env.ID, err)
-		}
-		a.sendProgress(ctx, env.ID, fmt.Sprintf("开始安装防火墙 (%s)...", c.Backend), "stdout")
-		res, err := a.fw().Install(ctx, c, func(line, stream string) {
-			a.sendProgress(ctx, env.ID, line, stream)
-		})
-		if err != nil {
-			a.sendProgress(ctx, env.ID, err.Error(), "stderr")
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, res)
-
-	case protocol.CmdFirewallConfirm:
-		var c protocol.FirewallTransactionCmd
-		if err := env.Decode(&c); err != nil {
-			return decodeResult(env.ID, err)
-		}
-		res, err := a.fw().Confirm(ctx, c)
-		if err != nil {
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, res)
-
-	case protocol.CmdFirewallRollback:
-		var c protocol.FirewallTransactionCmd
-		if err := env.Decode(&c); err != nil {
-			return decodeResult(env.ID, err)
-		}
-		res, err := a.fw().Rollback(ctx, c)
-		if err != nil {
-			return cmdResult(env.ID, "", err)
-		}
-		return jsonResult(env.ID, res)
-
 	default:
 		return protocol.CommandResultEvt{ID: env.ID, OK: false, Error: "unknown command " + string(env.Type)}
 	}
-}
-
-func jsonResult(id string, v any) protocol.CommandResultEvt {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return cmdResult(id, "", fmt.Errorf("encode command result: %w", err))
-	}
-	return protocol.CommandResultEvt{ID: id, OK: true, Data: data}
 }
 
 func decodeResult(id string, err error) protocol.CommandResultEvt {

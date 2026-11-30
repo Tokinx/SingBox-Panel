@@ -1,41 +1,9 @@
 import { Button, Dropdown } from '../../../ui'
 import { TooltipProvider } from '../../../components/ui/tooltip'
 import { ChevronDown, RotateCw } from 'lucide-react'
-import type { FirewallBackend, Server } from '../../../types'
+import type { Server } from '../../../types'
 import { PageHeader, Status } from '../../../ui/Page'
 import { ServerAddressTags } from './ServerAddressTags'
-
-const FIREWALL_BACKEND_LABELS: Record<FirewallBackend, string> = {
-  ufw: 'UFW',
-  firewalld: 'firewalld',
-  nftables: 'nftables',
-  iptables: 'iptables',
-  none: '',
-}
-
-export function formatFirewallBackendLabel(backend?: string): string {
-  if (!backend) return ''
-  return FIREWALL_BACKEND_LABELS[backend as FirewallBackend] ?? backend
-}
-
-export function formatServerFirewallMeta(server: Server): { text: string; tone?: 'ok' | 'warn' | 'error' } | null {
-  const state = server.firewall_state
-  if (!state) return null
-  if (state === 'conflict' || server.firewall_conflict) {
-    return { text: '防火墙冲突', tone: 'error' }
-  }
-  if (state === 'none') {
-    return { text: '未检测防火墙', tone: 'warn' }
-  }
-  const backendLabel = formatFirewallBackendLabel(server.firewall_backend) || '防火墙'
-  if (state === 'inactive') {
-    return { text: `${backendLabel} · 未启用`, tone: 'warn' }
-  }
-  if (state === 'active') {
-    return { text: `${backendLabel} · 已启用`, tone: 'ok' }
-  }
-  return null
-}
 
 /** Server detail heading: name, one meta line and the server-level actions. */
 export function ServerOverviewCard({
@@ -56,7 +24,6 @@ export function ServerOverviewCard({
   onEditConfig: () => void
   onRestart: () => void
 }) {
-  const firewallMeta = formatServerFirewallMeta(server)
   return <PageHeader
     title={server.name}
     meta={<>
@@ -70,11 +37,6 @@ export function ServerOverviewCard({
       </span>
       <span>Agent {server.agent_version || '—'}{server.agent_has_update && <span className="sd-up"> ↑</span>}</span>
       {server.os && <span>{server.os}</span>}
-      {firewallMeta && (
-        <span className={`sd-fw-meta${firewallMeta.tone ? ` is-${firewallMeta.tone}` : ''}`}>
-          {firewallMeta.text}
-        </span>
-      )}
       {server.remark?.trim() && <span className="sd-remark">{server.remark}</span>}
     </>}
     actions={<>

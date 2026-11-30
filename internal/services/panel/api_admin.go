@@ -923,11 +923,6 @@ func persistServerStatus(db *gorm.DB, serverID uint, status protocol.StatusData)
 	if ip6, ok := normalizedIPv6(status.PublicIPv6); ok {
 		updates["public_ipv6"] = ip6
 	}
-	if status.Firewall != nil {
-		for k, v := range firewallSummaryUpdates(status.Firewall) {
-			updates[k] = v
-		}
-	}
 	return db.Model(&model.Server{}).Where("id = ?", serverID).Updates(updates).Error
 }
 
