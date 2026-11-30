@@ -449,32 +449,48 @@ func (d *iptablesDriver) appendOrInsertBeforeDrop(ctx context.Context, bin, chai
 
 func (d *iptablesDriver) UpsertRule(ctx context.Context, existing *protocol.FirewallRule, spec protocol.FirewallRuleSpec) error {
 	if existing != nil {
-		bin := "iptables"
+		oldBin := "iptables"
 		if existing.Family == "ipv6" {
-			bin = "ip6tables"
+			oldBin = "ip6tables"
 		}
-		chain := existing.Chain
-		if chain == "" {
-			chain = ipTablesChainName(spec.Direction)
+		newBin := oldBin
+		if spec.Family == "ipv6" || strings.Contains(spec.Source, ":") {
+			newBin = "ip6tables"
+		} else if spec.Family == "ipv4" || (spec.Source != "" && !strings.Contains(spec.Source, ":")) {
+			newBin = "iptables"
 		}
-		newSpecArgs, err := buildIPTablesRuleSpecArgs(spec, bin)
+		if !d.env.lookPath(newBin) {
+			return fmt.Errorf("iptables binary %q not found", newBin)
+		}
+
+		targetChain := ipTablesChainName(spec.Direction)
+		oldChain := existing.Chain
+		if oldChain == "" {
+			oldChain = targetChain
+		}
+
+		newSpecArgs, err := buildIPTablesRuleSpecArgs(spec, newBin)
 		if err != nil {
 			return err
 		}
-		if err := d.appendOrInsertBeforeDrop(ctx, bin, chain, newSpecArgs); err != nil {
+		if err := d.appendOrInsertBeforeDrop(ctx, newBin, targetChain, newSpecArgs); err != nil {
 			return err
 		}
 
-		// Verify rule appears in -S output before deleting old rule spec.
-		sOut, err := d.env.run(ctx, bin, "-w", "5", "-S", chain)
+		// Verify rule appears in targetChain -S output before deleting old rule spec.
+		sOut, err := d.env.run(ctx, newBin, "-w", "5", "-S", targetChain)
 		if err != nil {
-			return fmt.Errorf("%s verify updated rule: %w", bin, err)
+			return fmt.Errorf("%s verify updated rule: %w", newBin, err)
 		}
-		if !ipTablesContainsRule(sOut, spec, bin) {
-			return fmt.Errorf("%s updated rule did not appear in chain %s; keeping old rule", bin, chain)
+		newFam := "ipv4"
+		if newBin == "ip6tables" {
+			newFam = "ipv6"
+		}
+		if !ipTablesContainsRule(sOut, spec, newBin, newFam) {
+			return fmt.Errorf("%s updated rule did not appear in chain %s; keeping old rule", newBin, targetChain)
 		}
 
-		return d.deleteRuleWithBin(ctx, bin, chain, existing.Handle)
+		return d.deleteRuleWithBin(ctx, oldBin, oldChain, existing.Handle)
 	}
 
 	bins := d.binariesForSpec(spec.Family, spec.Source)
@@ -494,8 +510,8 @@ func (d *iptablesDriver) UpsertRule(ctx context.Context, existing *protocol.Fire
 	return nil
 }
 
-func ipTablesContainsRule(sOut string, spec protocol.FirewallRuleSpec, bin string) bool {
-	_, rules, _, _ := parseIPTablesSaveS(sOut, "ipv4", bin)
+func ipTablesContainsRule(sOut string, spec protocol.FirewallRuleSpec, bin, family string) bool {
+	_, rules, _, _ := parseIPTablesSaveS(sOut, family, bin)
 	for _, r := range rules {
 		if r.Direction == spec.Direction &&
 			r.Action == spec.Action &&

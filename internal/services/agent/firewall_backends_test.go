@@ -528,3 +528,214 @@ func TestIPTablesNFTCompatAvoidsFalseConflictWithNFT(t *testing.T) {
 			snap.Summary.State, snap.Summary.Backend, snap.Summary.ConflictReason)
 	}
 }
+
+func TestVerifierFixesRegressionSuite(t *testing.T) {
+	t.Run("firewalld port rule ID has no slash", func(t *testing.T) {
+		h, env := newMockFirewallHost(t)
+		h.bins["firewall-cmd"] = true
+		h.handler = func(_, name string, args ...string) (string, error) {
+			key := name + " " + strings.Join(args, " ")
+			switch key {
+			case "firewall-cmd --state":
+				return "running", nil
+			case "firewall-cmd --get-default-zone":
+				return "public", nil
+			case "firewall-cmd --zone=public --list-all":
+				return "public\n  target: DROP\n  services: ssh\n  ports: 443/tcp\n", nil
+			}
+			return "success", nil
+		}
+		fm := newFirewallManagerWithEnv(env)
+		snap, err := fm.Snapshot(context.Background())
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+		var portRule protocol.FirewallRule
+		for _, r := range snap.Rules {
+			if r.Port == "443" {
+				portRule = r
+			}
+		}
+		if portRule.ID == "" || strings.Contains(portRule.ID, "/") {
+			t.Fatalf("expected firewalld port rule ID without '/', got %q", portRule.ID)
+		}
+		if portRule.ID != "firewalld:port:public:443:tcp" {
+			t.Fatalf("unexpected port rule ID %q", portRule.ID)
+		}
+	})
+
+	t.Run("ufw UpsertRule comment-only edit does not delete sole rule", func(t *testing.T) {
+		h, env := newMockFirewallHost(t)
+		h.bins["ufw"] = true
+		h.bins["sshd"] = true
+
+		comment := "old-ssh"
+		deleteCalled := false
+		h.handler = func(_, name string, args ...string) (string, error) {
+			key := name + " " + strings.Join(args, " ")
+			switch {
+			case key == "sshd -T":
+				return "port 22\n", nil
+			case key == "ufw status verbose":
+				return "Status: active\nDefault: deny (incoming)\n", nil
+			case key == "ufw status numbered":
+				return fmt.Sprintf("Status: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] 22/tcp                     ALLOW IN    Anywhere                   # %s\n", comment), nil
+			case name == "ufw" && args[0] == "allow":
+				// Simulate UFW updating comment in-place on identical tuple without adding a 2nd rule.
+				for i := 0; i < len(args)-1; i++ {
+					if args[i] == "comment" {
+						comment = args[i+1]
+					}
+				}
+				return "Rule updated", nil
+			case name == "ufw" && slices.Contains(args, "delete"):
+				deleteCalled = true
+				return "Rule deleted", nil
+			}
+			return "", nil
+		}
+
+		fm := newFirewallManagerWithEnv(env)
+		ctx := context.Background()
+		snap, err := fm.Snapshot(ctx)
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+
+		res, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+			RuleID:       snap.Rules[0].ID,
+			ExpectedHash: snap.RulesetHash,
+			Spec: protocol.FirewallRuleSpec{
+				Direction: protocol.FirewallDirectionIn,
+				Action:    protocol.FirewallActionAllow,
+				Protocol:  protocol.FirewallProtocolTCP,
+				Port:      "22",
+				Comment:   "new-ssh",
+			},
+		})
+		if err != nil {
+			t.Fatalf("UpsertRule: %v", err)
+		}
+		if deleteCalled {
+			t.Fatalf("ufw delete must NOT be called when UFW updated/deduplicated rule in place")
+		}
+		if len(res.Snapshot.Rules) != 1 || res.Snapshot.Rules[0].Comment != "new-ssh" {
+			t.Fatalf("expected sole rule preserved with updated comment, got %+v", res.Snapshot.Rules)
+		}
+	})
+
+	t.Run("nftables UpsertRule rejects non-inbound direction", func(t *testing.T) {
+		h, env := newMockFirewallHost(t)
+		h.bins["nft"] = true
+		h.bins["sshd"] = true
+		h.handler = func(_, name string, args ...string) (string, error) {
+			key := name + " " + strings.Join(args, " ")
+			switch key {
+			case "sshd -T":
+				return "port 22\n", nil
+			case "nft -j list ruleset":
+				return `{"nftables":[{"table":{"family":"inet","name":"singbox_panel","handle":1}},{"chain":{"family":"inet","table":"singbox_panel","name":"input","handle":1,"type":"filter","hook":"input","prio":0,"policy":"drop"}},{"rule":{"family":"inet","table":"singbox_panel","chain":"input","handle":2,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":22}},{"accept":null}]}}]}`, nil
+			}
+			return "", nil
+		}
+		fm := newFirewallManagerWithEnv(env)
+		ctx := context.Background()
+		snap, err := fm.Snapshot(ctx)
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+		if _, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+			ExpectedHash: snap.RulesetHash,
+			Spec: protocol.FirewallRuleSpec{
+				Direction: protocol.FirewallDirectionOut,
+				Action:    protocol.FirewallActionDeny,
+				Protocol:  protocol.FirewallProtocolTCP,
+				Port:      "25",
+			},
+		}); err == nil || !strings.Contains(err.Error(), "inbound") {
+			t.Fatalf("expected error rejecting non-inbound nftables rule, got %v", err)
+		}
+	})
+
+	t.Run("iptables UpsertRule direction change targets new chain and deletes from old chain", func(t *testing.T) {
+		h, env := newMockFirewallHost(t)
+		h.bins["iptables"] = true
+		h.bins["sshd"] = true
+
+		inputLines := []string{
+			"-P INPUT DROP",
+			"-A INPUT -p tcp --dport 22 -j ACCEPT",
+			"-A INPUT -p tcp --dport 8080 -j ACCEPT",
+		}
+		outputLines := []string{
+			"-P OUTPUT ACCEPT",
+		}
+		h.handler = func(_, name string, args ...string) (string, error) {
+			key := name + " " + strings.Join(args, " ")
+			switch {
+			case key == "sshd -T":
+				return "port 22\n", nil
+			case key == "iptables --version":
+				return "iptables v1.8.9 (legacy)", nil
+			case key == "iptables -w 5 -S":
+				return strings.Join(append(append([]string{}, inputLines...), outputLines...), "\n"), nil
+			case key == "iptables -w 5 -S INPUT":
+				return strings.Join(inputLines, "\n"), nil
+			case key == "iptables -w 5 -S OUTPUT":
+				return strings.Join(outputLines, "\n"), nil
+			case name == "iptables" && slices.Contains(args, "-A"):
+				chain := args[3]
+				line := "-A " + strings.Join(args[3:], " ")
+				if chain == "OUTPUT" {
+					outputLines = append(outputLines, line)
+				} else {
+					inputLines = append(inputLines, line)
+				}
+				return "", nil
+			case name == "iptables" && slices.Contains(args, "-D"):
+				chain := args[3]
+				line := "-A " + strings.Join(args[3:], " ")
+				if chain == "INPUT" {
+					inputLines = slices.DeleteFunc(inputLines, func(s string) bool { return s == line })
+				}
+				return "", nil
+			}
+			return "", nil
+		}
+
+		fm := newFirewallManagerWithEnv(env)
+		ctx := context.Background()
+		snap, err := fm.Snapshot(ctx)
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+		var targetRule protocol.FirewallRule
+		for _, r := range snap.Rules {
+			if r.Port == "8080" {
+				targetRule = r
+			}
+		}
+		if targetRule.ID == "" {
+			t.Fatalf("expected 8080 rule")
+		}
+
+		if _, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+			RuleID:       targetRule.ID,
+			ExpectedHash: snap.RulesetHash,
+			Spec: protocol.FirewallRuleSpec{
+				Direction: protocol.FirewallDirectionOut,
+				Action:    protocol.FirewallActionDeny,
+				Protocol:  protocol.FirewallProtocolTCP,
+				Port:      "8080",
+			},
+		}); err != nil {
+			t.Fatalf("UpsertRule direction change: %v", err)
+		}
+		if !h.hasCmd("iptables -w 5 -A OUTPUT -p tcp --dport 8080 -j DROP") {
+			t.Fatalf("expected new rule added to OUTPUT chain, cmds=%+v", h.cmds)
+		}
+		if !h.hasCmd("iptables -w 5 -D INPUT -p tcp --dport 8080 -j ACCEPT") {
+			t.Fatalf("expected old rule deleted from INPUT chain, cmds=%+v", h.cmds)
+		}
+	})
+}

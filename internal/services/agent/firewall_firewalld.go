@@ -181,7 +181,7 @@ func parseFirewalldListAll(zone, out string, active bool, tracked firewalldTrack
 					comment = c
 				}
 				rules = append(rules, protocol.FirewallRule{
-					ID:        "firewalld:port:" + zone + ":" + tok,
+					ID:        "firewalld:port:" + zone + ":" + strings.ReplaceAll(tok, "/", ":"),
 					Backend:   protocol.FirewallBackendFirewalld,
 					Origin:    origin,
 					Direction: protocol.FirewallDirectionIn,

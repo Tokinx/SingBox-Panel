@@ -596,6 +596,9 @@ func nftFamilyName(rFamily string) string {
 }
 
 func (d *nftablesDriver) UpsertRule(ctx context.Context, existing *protocol.FirewallRule, spec protocol.FirewallRuleSpec) error {
+	if spec.Direction != protocol.FirewallDirectionIn {
+		return fmt.Errorf("nftables rule management only supports inbound rules (got %q)", spec.Direction)
+	}
 	expr, err := buildNFTRuleExpr(spec)
 	if err != nil {
 		return err

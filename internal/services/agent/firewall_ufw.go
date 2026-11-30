@@ -378,6 +378,16 @@ func (d *ufwDriver) UpsertRule(ctx context.Context, existing *protocol.FirewallR
 	if err != nil {
 		return err
 	}
+
+	var beforeRules []protocol.FirewallRule
+	if existing != nil {
+		beforeOut, err := d.env.run(ctx, "ufw", "status", "numbered")
+		if err != nil {
+			return fmt.Errorf("ufw read rules before update: %w", err)
+		}
+		beforeRules = parseUFWNumberedRules(beforeOut)
+	}
+
 	if out, err := d.env.run(ctx, "ufw", args...); err != nil {
 		return fmt.Errorf("ufw add rule: %w: %s", err, out)
 	}
@@ -396,6 +406,13 @@ func (d *ufwDriver) UpsertRule(ctx context.Context, existing *protocol.FirewallR
 		return fmt.Errorf("ufw updated rule did not appear in active ruleset; keeping old rule")
 	}
 
+	// UFW deduplicates identical rule tuples (e.g. when only comment changes or
+	// the rule already existed) by updating in place or skipping insertion.
+	// If the tuple didn't change or no extra rule was added, never delete oldHandle.
+	if sameUFWRuleTuple(existing, spec) || len(rules) <= len(beforeRules) {
+		return nil
+	}
+
 	oldHandle := existing.Handle
 	for _, r := range rules {
 		if r.Raw == existing.Raw && r.Handle != "" {
@@ -410,6 +427,23 @@ func (d *ufwDriver) UpsertRule(ctx context.Context, existing *protocol.FirewallR
 		return fmt.Errorf("ufw delete old rule %s: %w: %s", oldHandle, err, out)
 	}
 	return nil
+}
+
+func sameUFWRuleTuple(existing *protocol.FirewallRule, spec protocol.FirewallRuleSpec) bool {
+	if existing == nil {
+		return false
+	}
+	if existing.Direction != spec.Direction ||
+		existing.Action != spec.Action ||
+		existing.Protocol != spec.Protocol ||
+		existing.Port != spec.Port ||
+		existing.Source != spec.Source {
+		return false
+	}
+	if spec.Family != "" && spec.Family != "inet" && existing.Family != "" && existing.Family != spec.Family {
+		return false
+	}
+	return true
 }
 
 func ufwContainsSpec(rules []protocol.FirewallRule, spec protocol.FirewallRuleSpec) bool {
