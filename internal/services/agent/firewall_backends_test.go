@@ -1,0 +1,530 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tokinx/singbox-panel/internal/domain/protocol"
+)
+
+func TestUFWBackendAddBeforeDeleteAndSyncPorts(t *testing.T) {
+	h, env := newMockFirewallHost(t)
+	h.bins["ufw"] = true
+	h.bins["sshd"] = true
+
+	// Simulated rule table in UFW.
+	rules := []string{
+		"22/tcp                     ALLOW IN    Anywhere                   # singbox-panel:ssh",
+		"80/tcp                     ALLOW IN    Anywhere                   # singbox-panel:old-http",
+		"8080/tcp                   ALLOW IN    10.0.0.0/8                 # user-api",
+		"25/tcp                     DENY OUT    Anywhere",
+	}
+
+	renderNumbered := func() string {
+		var sb strings.Builder
+		sb.WriteString("Status: active\n\n     To                         Action      From\n     --                         ------      ----\n")
+		for i, r := range rules {
+			sb.WriteString(fmt.Sprintf("[%2d] %s\n", i+1, r))
+		}
+		return sb.String()
+	}
+
+	var opOrder []string
+	h.handler = func(_, name string, args ...string) (string, error) {
+		key := name + " " + strings.Join(args, " ")
+		switch {
+		case key == "sshd -T":
+			return "port 22\n", nil
+		case key == "ufw status verbose":
+			return "Status: active\nDefault: deny (incoming), allow (outgoing)\n", nil
+		case key == "ufw status numbered":
+			return renderNumbered(), nil
+		case strings.HasPrefix(key, "ufw --force delete "):
+			opOrder = append(opOrder, "delete:"+args[2])
+			var idx int
+			_, _ = fmt.Sscanf(args[2], "%d", &idx)
+			if idx >= 1 && idx <= len(rules) {
+				rules = append(rules[:idx-1], rules[idx:]...)
+			}
+			return "Rule deleted", nil
+		case name == "ufw" && (args[0] == "allow" || args[0] == "deny" || args[0] == "reject"):
+			opOrder = append(opOrder, "add:"+strings.Join(args, " "))
+			// Parse port/proto/source/comment minimally for simulated state.
+			port := ""
+			proto := "tcp"
+			src := "Anywhere"
+			comment := ""
+			for i := 0; i < len(args); i++ {
+				switch args[i] {
+				case "port":
+					port = args[i+1]
+					i++
+				case "proto":
+					proto = args[i+1]
+					i++
+				case "from":
+					if args[i+1] != "any" {
+						src = args[i+1]
+					}
+					i++
+				case "comment":
+					comment = args[i+1]
+					i++
+				}
+			}
+			line := fmt.Sprintf("%-26s ALLOW IN    %-26s", port+"/"+proto, src)
+			if comment != "" {
+				line += " # " + comment
+			}
+			rules = append(rules, line)
+			return "Rule added", nil
+		}
+		return "", nil
+	}
+
+	fm := newFirewallManagerWithEnv(env)
+	ctx := context.Background()
+	snap, err := fm.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if len(snap.Rules) != 4 {
+		t.Fatalf("expected 4 rules, got %d", len(snap.Rules))
+	}
+	if snap.Rules[0].Origin != protocol.FirewallRuleOriginPanel || !snap.Rules[0].Protected {
+		t.Fatalf("rule 0 should be protected panel SSH: %+v", snap.Rules[0])
+	}
+	if snap.Rules[2].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[2].Editable {
+		t.Fatalf("rule 2 should be editable user rule: %+v", snap.Rules[2])
+	}
+	if snap.Rules[3].Origin != protocol.FirewallRuleOriginSystem || snap.Rules[3].Editable || snap.Rules[3].Deletable {
+		t.Fatalf("rule 3 (OUT) should be read-only system rule: %+v", snap.Rules[3])
+	}
+
+	// Update user rule 3 (8080/tcp -> 8443/tcp): must add new rule BEFORE deleting old rule.
+	opOrder = nil
+	res, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+		RuleID:       "ufw:3",
+		ExpectedHash: snap.RulesetHash,
+		Spec: protocol.FirewallRuleSpec{
+			Direction: protocol.FirewallDirectionIn,
+			Action:    protocol.FirewallActionAllow,
+			Protocol:  protocol.FirewallProtocolTCP,
+			Port:      "8443",
+			Source:    "10.0.0.0/8",
+			Comment:   "user-api-v2",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertRule update: %v", err)
+	}
+	if len(opOrder) != 2 || !strings.HasPrefix(opOrder[0], "add:") || opOrder[1] != "delete:3" {
+		t.Fatalf("expected add-before-delete order, got %v", opOrder)
+	}
+
+	// SyncPorts: keep SSH (Protected), remove old-http (80/tcp), add 443/tcp.
+	syncRes, err := fm.SyncPorts(ctx, protocol.FirewallSyncPortsCmd{
+		ExpectedHash: res.Snapshot.RulesetHash,
+		Ports:        []protocol.FirewallPortSpec{{Port: 443, Protocol: "tcp", Tag: "vless-443"}},
+	})
+	if err != nil {
+		t.Fatalf("SyncPorts: %v", err)
+	}
+	var ports []string
+	for _, r := range syncRes.Snapshot.Rules {
+		ports = append(ports, r.Port)
+	}
+	if !slices.Contains(ports, "22") || !slices.Contains(ports, "443") || slices.Contains(ports, "80") {
+		t.Fatalf("unexpected ports after SyncPorts: %v", ports)
+	}
+}
+
+func TestNFTablesDriverNoGlobalFlushAndPrevalidates(t *testing.T) {
+	h, env := newMockFirewallHost(t)
+	h.bins["nft"] = true
+	h.bins["sshd"] = true
+
+	ruleset := map[string]any{
+		"nftables": []any{
+			map[string]any{"table": map[string]any{"family": "inet", "name": "singbox_panel", "handle": 1}},
+			map[string]any{"chain": map[string]any{"family": "inet", "table": "singbox_panel", "name": "input", "handle": 1, "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "singbox_panel", "chain": "input", "handle": 2,
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "lo"}},
+					map[string]any{"accept": nil},
+				},
+			}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "singbox_panel", "chain": "input", "handle": 3,
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "in", "left": map[string]any{"ct": map[string]any{"key": "state"}}, "right": []string{"established", "related"}}},
+					map[string]any{"accept": nil},
+				},
+			}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "singbox_panel", "chain": "input", "handle": 4,
+				"comment": "singbox-panel:ssh",
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"payload": map[string]any{"protocol": "tcp", "field": "dport"}}, "right": 22}},
+					map[string]any{"accept": nil},
+				},
+			}},
+			map[string]any{"rule": map[string]any{
+				"family": "inet", "table": "singbox_panel", "chain": "input", "handle": 5,
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"payload": map[string]any{"protocol": "tcp", "field": "dport"}}, "right": 8080}},
+					map[string]any{"accept": nil},
+				},
+			}},
+		},
+	}
+
+	var scripts []string
+	h.handler = func(stdin, name string, args ...string) (string, error) {
+		key := name + " " + strings.Join(args, " ")
+		switch key {
+		case "sshd -T":
+			return "port 22\n", nil
+		case "nft -j list ruleset":
+			raw, _ := json.Marshal(ruleset)
+			return string(raw), nil
+		case "nft list table inet singbox_panel":
+			return "table inet singbox_panel {\n  chain input {\n    type filter hook input priority filter; policy drop;\n  }\n}\n", nil
+		case "nft -c -f -", "nft -f -":
+			if strings.Contains(stdin, "flush ruleset") {
+				return "", fmt.Errorf("FORBIDDEN global flush ruleset in script:\n%s", stdin)
+			}
+			scripts = append(scripts, key+":\n"+stdin)
+			return "", nil
+		}
+		return "", nil
+	}
+
+	fm := newFirewallManagerWithEnv(env)
+	ctx := context.Background()
+	snap, err := fm.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.Summary.Backend != protocol.FirewallBackendNftables || snap.Summary.DefaultInboundPolicy != "deny" {
+		t.Fatalf("unexpected nftables summary: %+v", snap.Summary)
+	}
+	if !snap.Rules[0].Protected || snap.Rules[0].Origin != protocol.FirewallRuleOriginSystem {
+		t.Fatalf("expected lo rule to be protected system rule: %+v", snap.Rules[0])
+	}
+	if !snap.Rules[2].Protected || snap.Rules[2].Origin != protocol.FirewallRuleOriginPanel {
+		t.Fatalf("expected SSH rule to be protected panel rule: %+v", snap.Rules[2])
+	}
+	if snap.Rules[3].Origin != protocol.FirewallRuleOriginUser || !snap.Rules[3].Editable {
+		t.Fatalf("expected 8080 rule to be editable user rule: %+v", snap.Rules[3])
+	}
+
+	// Update user rule: must pre-validate with nft -c -f - before nft -f -.
+	scripts = nil
+	if _, err := fm.UpsertRule(ctx, protocol.FirewallUpsertRuleCmd{
+		RuleID:       snap.Rules[3].ID,
+		ExpectedHash: snap.RulesetHash,
+		Spec: protocol.FirewallRuleSpec{
+			Direction: protocol.FirewallDirectionIn,
+			Action:    protocol.FirewallActionAllow,
+			Protocol:  protocol.FirewallProtocolTCP,
+			Port:      "8443:8450",
+			Source:    "192.168.1.0/24",
+			Comment:   "custom-range",
+		},
+	}); err != nil {
+		t.Fatalf("UpsertRule: %v", err)
+	}
+	if len(scripts) != 2 || !strings.HasPrefix(scripts[0], "nft -c -f -") || !strings.HasPrefix(scripts[1], "nft -f -") {
+		t.Fatalf("expected nft -c -f - followed by nft -f -, got %v", scripts)
+	}
+	if !strings.Contains(scripts[1], "add rule inet singbox_panel input") || !strings.Contains(scripts[1], "delete rule inet singbox_panel input handle 5") {
+		t.Fatalf("expected atomic add+delete in nft script:\n%s", scripts[1])
+	}
+
+	// SetState must include lo, ct state, ipv6 ndp, and ssh ports without flush ruleset.
+	scripts = nil
+	en := true
+	if _, err := fm.SetState(ctx, protocol.FirewallSetStateCmd{
+		Enabled:              &en,
+		DefaultInboundPolicy: "deny",
+		AllowPorts:           []protocol.FirewallPortSpec{{Port: 443, Protocol: "tcp", Tag: "hy2"}},
+	}); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+	if len(scripts) < 2 {
+		t.Fatalf("expected validation + apply scripts, got %d", len(scripts))
+	}
+	applied := scripts[1]
+	for _, want := range []string{`iifname "lo"`, `ct state established,related`, `nd-neighbor-solicit`, `tcp dport 22 accept`, `tcp dport 443 accept`} {
+		if !strings.Contains(applied, want) {
+			t.Fatalf("expected %q in nft SetState script:\n%s", want, applied)
+		}
+	}
+}
+
+func TestIPTablesBackendDualStackWaitAndExactSpecDelete(t *testing.T) {
+	h, env := newMockFirewallHost(t)
+	h.bins["iptables"] = true
+	h.bins["ip6tables"] = true
+	h.bins["iptables-save"] = true
+	h.bins["ip6tables-save"] = true
+	h.bins["netfilter-persistent"] = true
+	h.bins["sshd"] = true
+
+	v4Lines := []string{
+		"-P INPUT DROP",
+		"-P FORWARD ACCEPT",
+		"-P OUTPUT ACCEPT",
+		"-A INPUT -i lo -j ACCEPT",
+		"-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+		"-A INPUT -p tcp --dport 22 -j ACCEPT",
+		`-A INPUT -p tcp --dport 443 -m comment --comment "singbox-panel:vless" -j ACCEPT`,
+		`-A INPUT -s 10.1.2.0/24 -p udp --dport 5353 -m comment --comment "lan-dns" -j ACCEPT`,
+		"-A DOCKER-USER -j RETURN",
+	}
+	v6Lines := []string{
+		"-P INPUT DROP",
+		"-A INPUT -p ipv6-icmp -j ACCEPT",
+		`-A INPUT -p tcp --dport 443 -m comment --comment "singbox-panel:vless" -j ACCEPT`,
+	}
+
+	h.handler = func(_, name string, args ...string) (string, error) {
+		if (name == "iptables" || name == "ip6tables") && args[0] != "--version" {
+			if !slices.Contains(args, "-w") {
+				return "", fmt.Errorf("missing -w flag in %s %v", name, args)
+			}
+		}
+		key := name + " " + strings.Join(args, " ")
+		switch {
+		case key == "sshd -T":
+			return "port 22\n", nil
+		case key == "iptables --version":
+			return "iptables v1.8.9 (legacy)", nil
+		case key == "iptables -w 5 -S" || key == "iptables -w 5 -S INPUT":
+			return strings.Join(v4Lines, "\n"), nil
+		case key == "ip6tables -w 5 -S" || key == "ip6tables -w 5 -S INPUT":
+			return strings.Join(v6Lines, "\n"), nil
+		case key == "iptables-save":
+			return "*filter\n" + strings.Join(v4Lines, "\n") + "\nCOMMIT", nil
+		case key == "ip6tables-save":
+			return "*filter\n" + strings.Join(v6Lines, "\n") + "\nCOMMIT", nil
+		case name == "iptables" && slices.Contains(args, "-A"):
+			v4Lines = append(v4Lines, "-A "+strings.Join(args[3:], " "))
+			return "", nil
+		case name == "iptables" && slices.Contains(args, "-D"):
+			target := "-A " + strings.Join(args[3:], " ")
+			// Verify exact rule spec deletion (not numeric index).
+			if !strings.Contains(target, "5353") && !strings.Contains(target, "443") {
+				return "", fmt.Errorf("unexpected -D spec: %s", target)
+			}
+			v4Lines = slices.DeleteFunc(v4Lines, func(s string) bool {
+				return strings.ReplaceAll(s, `"`, "") == strings.ReplaceAll(target, `"`, "")
+			})
+			return "", nil
+		case key == "netfilter-persistent save":
+			return "saved", nil
+		}
+		return "", nil
+	}
+
+	fm := newFirewallManagerWithEnv(env)
+	ctx := context.Background()
+	snap, err := fm.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.Summary.Backend != protocol.FirewallBackendIptables {
+		t.Fatalf("expected iptables backend, got %s", snap.Summary.Backend)
+	}
+
+	// Find the user rule (5353/udp) and delete by exact spec.
+	var userRule protocol.FirewallRule
+	var dockerRule protocol.FirewallRule
+	for _, r := range snap.Rules {
+		if r.Port == "5353" {
+			userRule = r
+		}
+		if r.Chain == "DOCKER-USER" {
+			dockerRule = r
+		}
+	}
+	if userRule.ID == "" || !userRule.Deletable || userRule.Origin != protocol.FirewallRuleOriginUser {
+		t.Fatalf("expected editable user rule for 5353, got %+v", userRule)
+	}
+	if dockerRule.ID == "" || dockerRule.Origin != protocol.FirewallRuleOriginSystem || dockerRule.Deletable {
+		t.Fatalf("expected read-only system rule for DOCKER-USER, got %+v", dockerRule)
+	}
+
+	if _, err := fm.DeleteRule(ctx, protocol.FirewallDeleteRuleCmd{
+		RuleID:       userRule.ID,
+		ExpectedHash: snap.RulesetHash,
+	}); err != nil {
+		t.Fatalf("DeleteRule: %v", err)
+	}
+	if !h.hasCmd("-D INPUT -s 10.1.2.0/24 -p udp --dport 5353") {
+		t.Fatalf("expected exact rule spec deletion command, cmds=%+v", h.cmds)
+	}
+	if !h.hasCmd("netfilter-persistent save") {
+		t.Fatalf("expected netfilter-persistent save")
+	}
+}
+
+func TestFirewalldRichRulesSyncPortsAndHighRiskDeleteRollback(t *testing.T) {
+	h, env := newMockFirewallHost(t)
+	h.bins["firewall-cmd"] = true
+	h.bins["systemctl"] = true
+	h.bins["sshd"] = true
+
+	ports := []string{"443/tcp", "80/tcp"}
+	richRules := []string{
+		`rule family="ipv4" source address="10.0.0.0/8" port port="2222" protocol="tcp" accept`,
+	}
+	var opOrder []string
+
+	h.handler = func(_, name string, args ...string) (string, error) {
+		key := name + " " + strings.Join(args, " ")
+		switch {
+		case key == "sshd -T":
+			return "port 2222\n", nil
+		case key == "firewall-cmd --state":
+			return "running", nil
+		case key == "systemctl is-enabled firewalld":
+			return "enabled", nil
+		case key == "firewall-cmd --get-default-zone":
+			return "public", nil
+		case key == "firewall-cmd --zone=public --list-all":
+			return fmt.Sprintf("public\n  target: DROP\n  services: dhcpv6-client\n  ports: %s\n  rich rules:\n\t%s\n",
+				strings.Join(ports, " "), strings.Join(richRules, "\n\t")), nil
+		case strings.HasPrefix(key, "firewall-cmd --zone=public --add-port="):
+			val := strings.TrimPrefix(key, "firewall-cmd --zone=public --add-port=")
+			opOrder = append(opOrder, "add-port:"+val)
+			if !slices.Contains(ports, val) {
+				ports = append(ports, val)
+			}
+			return "success", nil
+		case strings.HasPrefix(key, "firewall-cmd --zone=public --remove-port="):
+			val := strings.TrimPrefix(key, "firewall-cmd --zone=public --remove-port=")
+			opOrder = append(opOrder, "remove-port:"+val)
+			ports = slices.DeleteFunc(ports, func(s string) bool { return s == val })
+			return "success", nil
+		case strings.HasPrefix(key, "firewall-cmd --zone=public --add-rich-rule="):
+			val := strings.TrimPrefix(key, "firewall-cmd --zone=public --add-rich-rule=")
+			opOrder = append(opOrder, "add-rich:"+val)
+			if !slices.Contains(richRules, val) {
+				richRules = append(richRules, val)
+			}
+			return "success", nil
+		case strings.HasPrefix(key, "firewall-cmd --zone=public --remove-rich-rule="):
+			val := strings.TrimPrefix(key, "firewall-cmd --zone=public --remove-rich-rule=")
+			opOrder = append(opOrder, "remove-rich:"+val)
+			richRules = slices.DeleteFunc(richRules, func(s string) bool { return s == val })
+			return "success", nil
+		case key == "firewall-cmd --runtime-to-permanent":
+			opOrder = append(opOrder, "persist")
+			return "success", nil
+		}
+		return "", nil
+	}
+
+	fm := newFirewallManagerWithEnv(env)
+	defer fm.close()
+	ctx := context.Background()
+
+	// Seed tracked panel port for 80/tcp so SyncPorts removes stale panel port 80/tcp.
+	drv := fm.drivers[protocol.FirewallBackendFirewalld].(*firewalldDriver)
+	if err := drv.saveTrackedState(firewalldTrackedState{Entries: map[string]string{
+		"port:80/tcp": "singbox-panel:old-http",
+	}}); err != nil {
+		t.Fatalf("saveTrackedState: %v", err)
+	}
+
+	snap, err := fm.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	var sshRichRule protocol.FirewallRule
+	for _, r := range snap.Rules {
+		if r.Port == "2222" {
+			sshRichRule = r
+		}
+	}
+	if sshRichRule.ID == "" || !sshRichRule.Protected {
+		t.Fatalf("expected rich rule for port 2222 to be marked Protected: %+v", snap.Rules)
+	}
+
+	// SyncPorts keeps user port 443/tcp, adds 8443/udp, removes panel port 80/tcp.
+	syncRes, err := fm.SyncPorts(ctx, protocol.FirewallSyncPortsCmd{
+		ExpectedHash: snap.RulesetHash,
+		Ports:        []protocol.FirewallPortSpec{{Port: 8443, Protocol: "udp", Tag: "hy2"}},
+	})
+	if err != nil {
+		t.Fatalf("SyncPorts: %v", err)
+	}
+	if !slices.Contains(ports, "443/tcp") || !slices.Contains(ports, "8443/udp") || slices.Contains(ports, "80/tcp") {
+		t.Fatalf("unexpected firewalld ports after SyncPorts: %v", ports)
+	}
+
+	// HighRiskConfirmed delete of protected SSH rich rule starts 60s rollback tx without persisting yet.
+	opOrder = nil
+	delRes, err := fm.DeleteRule(ctx, protocol.FirewallDeleteRuleCmd{
+		RuleID:            sshRichRule.ID,
+		ExpectedHash:      syncRes.Snapshot.RulesetHash,
+		HighRiskConfirmed: true,
+	})
+	if err != nil {
+		t.Fatalf("DeleteRule with HighRiskConfirmed: %v", err)
+	}
+	if !delRes.PendingConfirm || delRes.RollbackSeconds != 60 {
+		t.Fatalf("expected pending confirm on high-risk SSH deletion, got %+v", delRes)
+	}
+	if slices.Contains(opOrder, "persist") {
+		t.Fatalf("must not persist firewalld before Confirm")
+	}
+
+	// Rollback restores the deleted SSH rich rule.
+	rbRes, err := fm.Rollback(ctx, protocol.FirewallTransactionCmd{TransactionID: delRes.TransactionID})
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if rbRes.PendingConfirm || len(richRules) != 1 {
+		t.Fatalf("expected SSH rich rule restored on rollback, richRules=%v", richRules)
+	}
+}
+
+func TestIPTablesNFTCompatAvoidsFalseConflictWithNFT(t *testing.T) {
+	h, env := newMockFirewallHost(t)
+	h.bins["iptables"] = true
+	h.bins["nft"] = true
+	h.bins["sshd"] = true
+
+	h.handler = func(_, name string, args ...string) (string, error) {
+		key := name + " " + strings.Join(args, " ")
+		switch key {
+		case "sshd -T":
+			return "port 22\n", nil
+		case "iptables --version":
+			return "iptables v1.8.9 (nf_tables)", nil
+		case "iptables -w 5 -S":
+			return "-P INPUT DROP\n-A INPUT -p tcp --dport 22 -j ACCEPT\n", nil
+		case "nft -j list ruleset":
+			return `{"nftables":[{"table":{"family":"ip","name":"filter","handle":1}},{"chain":{"family":"ip","table":"filter","name":"INPUT","handle":1,"type":"filter","hook":"input","policy":"drop"}},{"rule":{"family":"ip","table":"filter","chain":"INPUT","handle":2,"expr":[{"xt":{"type":"match","name":"tcp"}},{"accept":null}]}}]}`, nil
+		}
+		return "", nil
+	}
+
+	fm := newFirewallManagerWithEnv(env)
+	snap, err := fm.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.Summary.State != protocol.FirewallStateActive || snap.Summary.Backend != protocol.FirewallBackendIptables {
+		t.Fatalf("expected active iptables (no conflict with iptables-nft compat table), got state=%s backend=%s reason=%q",
+			snap.Summary.State, snap.Summary.Backend, snap.Summary.ConflictReason)
+	}
+}
