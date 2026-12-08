@@ -41,7 +41,7 @@ func (a *App) listRoutingNodes(c *gin.Context) {
 		sourceID = uint(id)
 	}
 	var rows []model.CustomNode
-	if err := a.db.Where("enabled = ? AND hidden_by_subscription_rule = ?", true, false).Order("sort_order, id").Find(&rows).Error; err != nil {
+	if err := visibleCustomNodes(a.db).Where("enabled = ?", true).Order("sort_order, id").Find(&rows).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

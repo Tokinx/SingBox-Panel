@@ -153,7 +153,7 @@ func effectiveUserAccess(db *gorm.DB, user *model.User) (userAccessResp, error) 
 		resp.ForwardIDs = normalizedIDs(resp.ForwardIDs)
 	}
 	var nodes []model.CustomNode
-	if err := db.Where("hidden_by_subscription_rule = ?", false).Order("sort_order, id").Find(&nodes).Error; err != nil {
+	if err := visibleCustomNodes(db).Order("sort_order, id").Find(&nodes).Error; err != nil {
 		return resp, err
 	}
 	for i := range nodes {
@@ -318,7 +318,7 @@ func canonicalUserNodeOrderWithEndpoints(db *gorm.DB, inboundIDs, inboundIPv6IDs
 
 	if len(customNodeIDs) > 0 {
 		var nodes []model.CustomNode
-		if err := db.Where("id IN ? AND hidden_by_subscription_rule = ?", customNodeIDs, false).
+		if err := visibleCustomNodes(db).Where("id IN ?", customNodeIDs).
 			Order("sort_order, id").Find(&nodes).Error; err != nil {
 			return nil, err
 		}
@@ -584,7 +584,7 @@ func (a *App) updateUserAccess(c *gin.Context) {
 		}
 
 		var nodes []model.CustomNode
-		if err := tx.Where("hidden_by_subscription_rule = ?", false).Order("id").Find(&nodes).Error; err != nil {
+		if err := visibleCustomNodes(tx).Order("id").Find(&nodes).Error; err != nil {
 			return err
 		}
 		knownCustomIDs := make(map[uint]bool, len(nodes))
@@ -799,7 +799,7 @@ func (a *App) listUsers(c *gin.Context) {
 		return
 	}
 	var nodes []model.CustomNode
-	if err := a.db.Where("hidden_by_subscription_rule = ?", false).
+	if err := visibleCustomNodes(a.db).
 		Select("id", "all_users", "user_ids", "excluded_user_ids").Find(&nodes).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

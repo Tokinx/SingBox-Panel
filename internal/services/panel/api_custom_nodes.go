@@ -172,9 +172,19 @@ func validateCustomNode(req *customNodeReq) (parsedName string, err error) {
 	return "", nil
 }
 
+// visibleCustomNodes excludes subscription nodes hidden by rewrite/filter rules
+// or belonging to a disabled subscription source. Manual nodes
+// (subscription_id IS NULL) remain visible regardless of their own enabled flag.
+func visibleCustomNodes(db *gorm.DB) *gorm.DB {
+	return db.Where(
+		"hidden_by_subscription_rule = ? AND (subscription_id IS NULL OR EXISTS (SELECT 1 FROM custom_node_subscriptions s WHERE s.id = custom_nodes.subscription_id AND s.enabled = ?))",
+		false, true,
+	)
+}
+
 func (a *App) listCustomNodes(c *gin.Context) {
 	var nodes []model.CustomNode
-	if err := a.db.Where("hidden_by_subscription_rule = ?", false).Order("sort_order, id").Find(&nodes).Error; err != nil {
+	if err := visibleCustomNodes(a.db).Order("sort_order, id").Find(&nodes).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

@@ -240,7 +240,7 @@ func (a *App) gatherNodesWithError(user *model.User) ([]node, error) {
 	// Custom external nodes carry their own credentials (share link or the
 	// structured protocol fields), so no per-user derivation happens here.
 	var customs []model.CustomNode
-	if err := a.db.Where("enabled = ? AND hidden_by_subscription_rule = ?", true, false).Order("sort_order, id").Find(&customs).Error; err != nil {
+	if err := visibleCustomNodes(a.db).Where("enabled = ?", true).Order("sort_order, id").Find(&customs).Error; err != nil {
 		return nil, err
 	}
 	for i := range customs {

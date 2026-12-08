@@ -666,3 +666,169 @@ func TestSQLiteDSNAddsPragmas(t *testing.T) {
 		}
 	}
 }
+
+func TestDisabledSubscriptionHidesAndRestoresExternalNodes(t *testing.T) {
+	db := testDB(t)
+	app := &App{db: db}
+	user := model.User{Email: "alice@example.com", SubToken: "alice-sub-token", Enabled: true}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	subA := model.CustomNodeSubscription{Name: "机场 A", URL: "https://example.com/a", Enabled: true, AutoUpdate: true}
+	subB := model.CustomNodeSubscription{Name: "机场 B", URL: "https://example.com/b", Enabled: true, AutoUpdate: true}
+	if err := db.Create(&subA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&subB).Error; err != nil {
+		t.Fatal(err)
+	}
+	nodeA := model.CustomNode{
+		Name: "A-HK", Link: "trojan://secret@a.example.com:443#A-HK", Enabled: true,
+		UserIDs: []uint{user.ID}, SubscriptionID: &subA.ID, SubscriptionKey: "a-hk",
+	}
+	nodeB := model.CustomNode{
+		Name: "B-JP", Link: "trojan://secret@b.example.com:443#B-JP", Enabled: true,
+		UserIDs: []uint{user.ID}, SubscriptionID: &subB.ID, SubscriptionKey: "b-jp",
+	}
+	manualEnabled := model.CustomNode{
+		Name: "Manual-On", Link: "socks5://127.0.0.1:1080#Manual-On", Enabled: true,
+	}
+	manualDisabled := model.CustomNode{
+		Name: "Manual-Off", Link: "socks5://127.0.0.1:1081#Manual-Off", Enabled: false,
+	}
+	for _, n := range []*model.CustomNode{&nodeA, &nodeB, &manualEnabled, &manualDisabled} {
+		if err := db.Create(n).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.PUT("/custom-node-subscriptions/:id", app.updateCustomNodeSubscription)
+	router.GET("/custom-nodes", app.listCustomNodes)
+	router.GET("/users", app.listUsers)
+	router.PUT("/users/:id/access", app.updateUserAccess)
+
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader *bytes.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader = bytes.NewReader(raw)
+		} else {
+			reader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	subBPath := "/custom-node-subscriptions/" + strconv.FormatUint(uint64(subB.ID), 10)
+	if w := doJSON(http.MethodPut, subBPath, map[string]any{"name": subB.Name, "url": subB.URL, "enabled": false}); w.Code != http.StatusOK {
+		t.Fatalf("disable subB status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// GET /custom-nodes omits nodeB while preserving nodeA and manual nodes (enabled or disabled).
+	listRes := doJSON(http.MethodGet, "/custom-nodes", nil)
+	if listRes.Code != http.StatusOK {
+		t.Fatalf("list custom nodes status=%d body=%s", listRes.Code, listRes.Body.String())
+	}
+	var nodesPayload struct {
+		Nodes []model.CustomNode `json:"nodes"`
+	}
+	if err := json.Unmarshal(listRes.Body.Bytes(), &nodesPayload); err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := map[uint]bool{}
+	for _, n := range nodesPayload.Nodes {
+		gotIDs[n.ID] = true
+	}
+	if gotIDs[nodeB.ID] || !gotIDs[nodeA.ID] || !gotIDs[manualEnabled.ID] || !gotIDs[manualDisabled.ID] || len(gotIDs) != 3 {
+		t.Fatalf("unexpected visible custom nodes when subB disabled: %+v", gotIDs)
+	}
+
+	// effectiveUserAccess omits nodeB from CustomNodeIDs and NodeOrder.
+	access, err := effectiveUserAccess(db, &user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(access.CustomNodeIDs) != 1 || access.CustomNodeIDs[0] != nodeA.ID {
+		t.Fatalf("access.CustomNodeIDs = %v, want [%d]", access.CustomNodeIDs, nodeA.ID)
+	}
+	if len(access.NodeOrder) != 1 || access.NodeOrder[0].NodeType != userNodeTypeCustom || access.NodeOrder[0].NodeID != nodeA.ID {
+		t.Fatalf("access.NodeOrder = %+v, want only nodeA", access.NodeOrder)
+	}
+
+	// listUsers node_count excludes nodeB.
+	usersRes := doJSON(http.MethodGet, "/users", nil)
+	if usersRes.Code != http.StatusOK {
+		t.Fatalf("list users status=%d body=%s", usersRes.Code, usersRes.Body.String())
+	}
+	var usersPayload struct {
+		Users []struct {
+			ID        uint `json:"id"`
+			NodeCount int  `json:"node_count"`
+		} `json:"users"`
+	}
+	if err := json.Unmarshal(usersRes.Body.Bytes(), &usersPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(usersPayload.Users) != 1 || usersPayload.Users[0].NodeCount != 1 {
+		t.Fatalf("usersPayload = %+v, want 1 user with node_count=1", usersPayload.Users)
+	}
+
+	// Updating user access for visible nodes succeeds and keeps nodeB's assignment intact.
+	accessPath := "/users/" + strconv.FormatUint(uint64(user.ID), 10) + "/access"
+	if w := doJSON(http.MethodPut, accessPath, map[string]any{
+		"server_ids":      []uint{},
+		"inbound_ids":     []uint{},
+		"custom_node_ids": []uint{nodeA.ID, manualEnabled.ID},
+	}); w.Code != http.StatusOK {
+		t.Fatalf("updateUserAccess status=%d body=%s", w.Code, w.Body.String())
+	}
+	var reloadedB model.CustomNode
+	if err := db.First(&reloadedB, nodeB.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reloadedB.HasUser(user.ID) {
+		t.Fatalf("nodeB lost user assignment while subB was disabled: %+v", reloadedB)
+	}
+
+	// gatherNodes excludes nodeB while subB is disabled.
+	if gathered := app.gatherNodes(&user); len(gathered) != 2 {
+		t.Fatalf("gatherNodes len = %d, want 2 (nodeA + manualEnabled): %+v", len(gathered), gathered)
+	}
+
+	// Re-enabling subB restores nodeB everywhere.
+	if w := doJSON(http.MethodPut, subBPath, map[string]any{"name": subB.Name, "url": subB.URL, "enabled": true}); w.Code != http.StatusOK {
+		t.Fatalf("enable subB status=%d body=%s", w.Code, w.Body.String())
+	}
+	listRes = doJSON(http.MethodGet, "/custom-nodes", nil)
+	if err := json.Unmarshal(listRes.Body.Bytes(), &nodesPayload); err != nil {
+		t.Fatal(err)
+	}
+	gotIDs = map[uint]bool{}
+	for _, n := range nodesPayload.Nodes {
+		gotIDs[n.ID] = true
+	}
+	if !gotIDs[nodeB.ID] || len(gotIDs) != 4 {
+		t.Fatalf("nodeB not restored in /custom-nodes: %+v", gotIDs)
+	}
+	access, err = effectiveUserAccess(db, &user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(access.CustomNodeIDs) != 3 {
+		t.Fatalf("restored access.CustomNodeIDs = %v, want 3 nodes", access.CustomNodeIDs)
+	}
+	if gathered := app.gatherNodes(&user); len(gathered) != 3 {
+		t.Fatalf("restored gatherNodes len = %d, want 3: %+v", len(gathered), gathered)
+	}
+}
