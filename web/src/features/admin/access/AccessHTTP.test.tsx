@@ -66,6 +66,29 @@ describe('subscription sync feedback', () => {
     expect((await screen.findByText(label)).className).toContain(tone)
   })
 
+  it.each([
+    { status: 'failed', error: '订阅下载失败', lastSync: '2026-11-04T00:00:00Z' },
+    { status: 'partial', error: '部分失败', lastSync: '2026-11-04T00:00:00Z' },
+    { status: '', error: '旧版本错误', lastSync: '2026-11-04T00:00:00Z' },
+    { status: 'success', error: '', lastSync: '2026-11-04T00:00:00Z' },
+    { status: '', error: '', lastSync: null },
+  ] as const)('prioritizes 已停用 over status=$status when disabled', async ({ status, error, lastSync }) => {
+    const source: CustomNodeSubscription = {
+      id: 1, name: 'Disabled Source', url: 'https://provider.example.com/sub', group: '',
+      enabled: false, auto_update: true, update_interval_minutes: 60, base_sort_order: 0,
+      name_rewrite_rules: [], node_count: 28, last_error: error, last_sync_status: status,
+      last_sync_at: lastSync, source_type: 'clash-yaml', created_at: '', updated_at: '',
+    }
+    vi.mocked(listCustomNodeSubscriptions).mockResolvedValue([source])
+    render(<CustomNodesPanel nodes={[]} loading={false} onNodesChange={vi.fn()} />)
+    const label = await screen.findByText('已停用')
+    expect(label.className).toContain('is-off')
+    expect(screen.queryByText('同步失败')).toBeNull()
+    expect(screen.queryByText('部分成功')).toBeNull()
+    expect(screen.queryByText('正常')).toBeNull()
+    expect(screen.queryByText('待同步')).toBeNull()
+  })
+
   it.each([0, 1])('reports skipped=%s without showing a false success', async (skipped) => {
     const source: CustomNodeSubscription = {
       id: 1, name: 'Source', url: 'https://provider.example.com/sub', group: '',

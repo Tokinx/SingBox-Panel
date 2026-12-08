@@ -1564,13 +1564,13 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
   )
 
   const subscriptionStatus = (subscription: CustomNodeSubscription) => {
+    if (!subscription.enabled) return <Status tone="off">已停用</Status>
     if (subscription.last_sync_status === 'partial') {
       return <span title={subscription.last_error}><Status tone="warn">部分成功</Status></span>
     }
     if (subscription.last_sync_status === 'failed' || (!subscription.last_sync_status && subscription.last_error)) {
       return <span title={subscription.last_error}><Status tone="error">同步失败</Status></span>
     }
-    if (!subscription.enabled) return <Status tone="off">已停用</Status>
     return subscription.last_success_at || subscription.last_sync_at
       ? <Status tone="ok">正常</Status>
       : <Status tone="off">待同步</Status>

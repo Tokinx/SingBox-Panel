@@ -164,7 +164,7 @@ func (m *customNodeSubscriptionManager) syncDue(parent context.Context) {
 			if m.syncSource != nil {
 				err = m.syncSource(ctx, id)
 			} else {
-				_, err = m.sync(ctx, id)
+				_, err = m.syncWithOptions(ctx, id, true)
 			}
 			if err != nil {
 				log.Printf("custom subscriptions: sync %d failed: %v", id, err)
@@ -174,12 +174,19 @@ func (m *customNodeSubscriptionManager) syncDue(parent context.Context) {
 }
 
 func (m *customNodeSubscriptionManager) sync(ctx context.Context, id uint) (customNodeSubscriptionSyncResult, error) {
+	return m.syncWithOptions(ctx, id, false)
+}
+
+func (m *customNodeSubscriptionManager) syncWithOptions(ctx context.Context, id uint, autoOnly bool) (customNodeSubscriptionSyncResult, error) {
 	unlock := m.lock(id)
 	defer unlock()
 
 	var source model.CustomNodeSubscription
 	if err := m.db.First(&source, id).Error; err != nil {
 		return customNodeSubscriptionSyncResult{}, err
+	}
+	if autoOnly && (!source.Enabled || !source.AutoUpdate) {
+		return customNodeSubscriptionSyncResult{}, nil
 	}
 	now := time.Now()
 	markFailure := func(err error) error {
