@@ -360,24 +360,24 @@ describe('historical usage stacked bar chart', () => {
     expect(svg.querySelectorAll('.tr-bar-group')).toHaveLength(23)
     expect(svg.querySelector('[data-bar-index="3"]')).toBeNull()
 
-    // Download-only bucket (index 1): rounded download bar, no upload bar.
+    // Download-only bucket (index 1): square-cornered download bar, no upload bar.
     const downOnly = svg.querySelector('[data-bar-index="1"]')!
     expect(downOnly.querySelector('.tr-bar-upload')).toBeNull()
     const downOnlyBox = parseBarPathBox(downOnly.querySelector('.tr-bar-download')!.getAttribute('d')!)
-    expect(downOnlyBox.hasArc).toBe(true)
+    expect(downOnlyBox.hasArc).toBe(false)
 
-    // Upload-only bucket (index 2): rounded upload bar, no download bar.
+    // Upload-only bucket (index 2): square-cornered upload bar, no download bar.
     const upOnly = svg.querySelector('[data-bar-index="2"]')!
     expect(upOnly.querySelector('.tr-bar-download')).toBeNull()
     const upOnlyBox = parseBarPathBox(upOnly.querySelector('.tr-bar-upload')!.getAttribute('d')!)
-    expect(upOnlyBox.hasArc).toBe(true)
+    expect(upOnlyBox.hasArc).toBe(false)
 
-    // Stacked bucket (index 0): download below with flat top, upload on top with rounded top.
+    // Stacked bucket (index 0): download below and upload on top, both square-cornered.
     const stacked = svg.querySelector('[data-bar-index="0"]')!
     const stackedDown = parseBarPathBox(stacked.querySelector('.tr-bar-download')!.getAttribute('d')!)
     const stackedUp = parseBarPathBox(stacked.querySelector('.tr-bar-upload')!.getAttribute('d')!)
     expect(stackedDown.hasArc).toBe(false)
-    expect(stackedUp.hasArc).toBe(true)
+    expect(stackedUp.hasArc).toBe(false)
     expect(stackedDown.minY).toBeGreaterThan(stackedUp.maxY)
     expect(stackedDown.width).toBeGreaterThanOrEqual(2)
     expect(stackedDown.width).toBeLessThanOrEqual(28)

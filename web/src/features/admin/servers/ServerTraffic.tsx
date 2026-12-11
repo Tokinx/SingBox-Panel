@@ -163,7 +163,7 @@ function clientToSvgX(
   return (clientX - rect.left - offsetX) / scale
 }
 
-function barSegmentPath(x: number, y: number, w: number, h: number, roundTop: boolean): string {
+function barSegmentPath(x: number, y: number, w: number, h: number): string {
   const x1 = fmtCoord(x)
   const x2 = fmtCoord(x + w)
   const y1 = fmtCoord(y)
@@ -171,12 +171,7 @@ function barSegmentPath(x: number, y: number, w: number, h: number, roundTop: bo
   const cw = x2 - x1
   const ch = y2 - y1
   if (cw <= 0 || ch <= 0) return ''
-  // Floor to 2 decimals so rounded corners never invert or cross inside narrow bars.
-  const r = roundTop && cw >= 4 ? Math.floor(Math.min(3, cw / 2, ch) * 100) / 100 : 0
-  if (r <= 0) {
-    return `M${x1},${y1} H${x2} V${y2} H${x1} Z`
-  }
-  return `M${x1},${fmtCoord(y1 + r)} A${r},${r} 0 0 1 ${fmtCoord(x1 + r)},${y1} H${fmtCoord(x2 - r)} A${r},${r} 0 0 1 ${x2},${fmtCoord(y1 + r)} V${y2} H${x1} Z`
+  return `M${x1},${y1} H${x2} V${y2} H${x1} Z`
 }
 
 function computeStackedBarSegments(
@@ -337,8 +332,8 @@ export const TrafficTrend = memo(function TrafficTrend({
           index: i,
           cx,
           barX,
-          downPath: downH > 0 ? barSegmentPath(barX, downY, barW, downH, upH <= 0) : null,
-          upPath: upH > 0 ? barSegmentPath(barX, upY, barW, upH, true) : null,
+          downPath: downH > 0 ? barSegmentPath(barX, downY, barW, downH) : null,
+          upPath: upH > 0 ? barSegmentPath(barX, upY, barW, upH) : null,
         })
       }
 
