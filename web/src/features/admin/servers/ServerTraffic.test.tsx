@@ -165,16 +165,16 @@ describe('live traffic freshness', () => {
   })
 })
 
-function mockChartWidth(width: number) {
+function mockChartWidth(width: number, height = 250) {
   return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     if (this.classList?.contains('tr-chart') || this.tagName.toLowerCase() === 'svg') {
       return {
         left: 0,
         top: 0,
         width,
-        height: 250,
+        height,
         right: width,
-        bottom: 250,
+        bottom: height,
         x: 0,
         y: 0,
         toJSON: () => ({}),
@@ -294,8 +294,13 @@ function assertNoInvalidSvgNumbers(svg: Element) {
   })
 }
 
-function dispatchTouch(target: Element, type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', clientX?: number) {
-  const touches = clientX === undefined ? [] : [{ clientX, clientY: 100 }]
+function dispatchTouch(
+  target: Element,
+  type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel',
+  clientX?: number,
+  clientY = 100,
+) {
+  const touches = clientX === undefined ? [] : [{ clientX, clientY }]
   const event = new Event(type, { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'touches', { value: touches })
   fireEvent(target, event)
@@ -624,5 +629,236 @@ describe('historical usage stacked bar chart', () => {
     expect(tooltipBox.getAttribute('height')).toBe('80')
     expect(rateChart.querySelector('.tr-tooltip')!.textContent).toContain('1.00 KB/s')
     expect(rateChart.querySelector('.tr-tooltip')!.textContent).toContain('512 B/s')
+  })
+
+  it('maps mobile 315x220 hit-testing accurately under xMidYMid meet fallback and getScreenCTM', () => {
+    const width = 315
+    const height = 220
+    const left = 56
+    const right = 26
+    const chartWidth = width - left - right
+    const points = Array.from({ length: 30 }, (_, i) => makePoint(i, (i + 1) * 1024, (i + 1) * 512, 86400))
+    const slot = chartWidth / points.length
+    const scale = Math.min(width / width, height / 250)
+    const offsetX = (width - width * scale) / 2
+    const screenX0 = offsetX + (left + slot * 0.5) * scale
+    const screenX29 = offsetX + (left + slot * 29.5) * scale
+    const screenXOutLeft = offsetX + 50 * scale
+
+    mockChartWidth(width, height)
+    render(<TrafficTrend points={points} range="30d" stepSeconds={86400} mode="usage" />)
+    const svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' }) as unknown as SVGSVGElement
+
+    // 1. Fallback path (jsdom has no getScreenCTM)
+    fireEvent.mouseMove(svg, { clientX: screenX0, clientY: 100 })
+    expect(svg.querySelector('[data-bar-index="0"]')!.classList.contains('is-active')).toBe(true)
+    expect(within(svg.querySelector('.tr-tooltip') as unknown as HTMLElement).getByText('1.50 KB')).toBeTruthy()
+
+    fireEvent.mouseMove(svg, { clientX: screenX29, clientY: 100 })
+    expect(svg.querySelector('[data-bar-index="29"]')!.classList.contains('is-active')).toBe(true)
+    expect(within(svg.querySelector('.tr-tooltip') as unknown as HTMLElement).getByText('45.00 KB')).toBeTruthy()
+
+    fireEvent.mouseMove(svg, { clientX: screenXOutLeft, clientY: 100 })
+    expect(svg.querySelector('.tr-tooltip')).toBeNull()
+    expect(svg.querySelector('.tr-bar-slot-active')).toBeNull()
+
+    dispatchTouch(svg, 'touchstart', screenX0, 100)
+    expect(svg.querySelector('[data-bar-index="0"]')!.classList.contains('is-active')).toBe(true)
+    dispatchTouch(svg, 'touchmove', screenX29, 100)
+    expect(svg.querySelector('[data-bar-index="29"]')!.classList.contains('is-active')).toBe(true)
+    dispatchTouch(svg, 'touchend')
+    expect(svg.querySelector('.tr-tooltip')).toBeNull()
+
+    // 2. getScreenCTM + createSVGPoint path
+    const getScreenCTM = vi.fn(() => ({
+      a: scale,
+      b: 0,
+      c: 0,
+      d: scale,
+      e: offsetX,
+      f: 0,
+      inverse: () => ({
+        a: 1 / scale,
+        b: 0,
+        c: 0,
+        d: 1 / scale,
+        e: -offsetX / scale,
+        f: 0,
+      }),
+    }))
+    const createSVGPoint = vi.fn(() => ({
+      x: 0,
+      y: 0,
+      matrixTransform(m: { a: number; b: number; c: number; d: number; e: number; f: number }) {
+        return {
+          x: m.a * this.x + m.c * this.y + m.e,
+          y: m.b * this.x + m.d * this.y + m.f,
+        }
+      },
+    }))
+    Object.defineProperty(svg, 'getScreenCTM', { value: getScreenCTM, configurable: true })
+    Object.defineProperty(svg, 'createSVGPoint', { value: createSVGPoint, configurable: true })
+
+    fireEvent.mouseMove(svg, { clientX: screenX0, clientY: 100 })
+    expect(getScreenCTM).toHaveBeenCalled()
+    expect(createSVGPoint).toHaveBeenCalled()
+    expect(svg.querySelector('[data-bar-index="0"]')!.classList.contains('is-active')).toBe(true)
+
+    dispatchTouch(svg, 'touchmove', screenX29, 100)
+    expect(svg.querySelector('[data-bar-index="29"]')!.classList.contains('is-active')).toBe(true)
+
+    // 3. getScreenCTM without createSVGPoint (2D matrix inverse fallback)
+    Object.defineProperty(svg, 'createSVGPoint', { value: undefined, configurable: true })
+    fireEvent.mouseMove(svg, { clientX: screenX0, clientY: 100 })
+    expect(svg.querySelector('[data-bar-index="0"]')!.classList.contains('is-active')).toBe(true)
+    fireEvent.mouseMove(svg, { clientX: screenX29, clientY: 100 })
+    expect(svg.querySelector('[data-bar-index="29"]')!.classList.contains('is-active')).toBe(true)
+  })
+
+  it('keeps both asymmetric segments >= 2px with exact 1px gap after deduction', () => {
+    mockChartWidth(600)
+    render(
+      <TrafficTrend
+        points={[
+          makePoint(0, 19800, 0),
+          makePoint(1, 290, 220),
+          makePoint(2, 220, 290),
+        ]}
+        range="24h"
+        stepSeconds={3600}
+        mode="usage"
+      />,
+    )
+    const svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' })
+
+    for (const idx of [1, 2]) {
+      const bar = svg.querySelector(`[data-bar-index="${idx}"]`)!
+      const down = parseBarPathBox(bar.querySelector('.tr-bar-download')!.getAttribute('d')!)
+      const up = parseBarPathBox(bar.querySelector('.tr-bar-upload')!.getAttribute('d')!)
+      expect(down.height).toBeGreaterThanOrEqual(2)
+      expect(up.height).toBeGreaterThanOrEqual(2)
+      expect(up.minY).toBeGreaterThanOrEqual(18)
+      expect(down.maxY).toBe(216)
+      expect(down.minY - up.maxY).toBeCloseTo(1, 2)
+    }
+  })
+
+  it('guards unmeasured width=1 and ultra-narrow width=90 against reversed baselines, bar overflow, and tooltip clipping', () => {
+    const pts30d = Array.from({ length: 30 }, (_, i) => makePoint(i, (i + 1) * 1024, (i + 1) * 512, 86400))
+
+    // Unmeasured width = 1 -> no reversed baseline, bars, labels, or tooltip
+    render(<TrafficTrend points={pts30d} range="30d" stepSeconds={86400} mode="usage" />)
+    let svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' })
+    expect(svg.querySelectorAll('.tr-grid-line')).toHaveLength(0)
+    expect(svg.querySelectorAll('.tr-grid-baseline')).toHaveLength(0)
+    expect(svg.querySelectorAll('.tr-bar-group')).toHaveLength(0)
+    expect(svg.querySelectorAll('.tr-axis-label')).toHaveLength(0)
+    fireEvent.mouseMove(svg, { clientX: 0 })
+    expect(svg.querySelector('.tr-bar-slot-active')).toBeNull()
+    expect(svg.querySelector('.tr-tooltip')).toBeNull()
+
+    // Ultra-narrow width = 90 (left = 44, right = 18, chartWidth = 28)
+    cleanup()
+    mockChartWidth(90)
+    render(<TrafficTrend points={pts30d} range="30d" stepSeconds={86400} mode="usage" />)
+    svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' })
+    assertNoInvalidSvgNumbers(svg)
+
+    svg.querySelectorAll('.tr-grid-line, .tr-grid-baseline').forEach((line) => {
+      expect(Number(line.getAttribute('x2'))).toBeGreaterThan(Number(line.getAttribute('x1')))
+    })
+
+    const slot90 = (90 - 44 - 18) / 30
+    svg.querySelectorAll('.tr-bar-group path').forEach((pathEl) => {
+      const box = parseBarPathBox(pathEl.getAttribute('d')!)
+      expect(box.minX).toBeGreaterThanOrEqual(44 - 0.01)
+      expect(box.maxX).toBeLessThanOrEqual(72 + 0.01)
+      expect(box.width).toBeLessThanOrEqual(slot90 + 0.02)
+    })
+
+    fireEvent.mouseMove(svg, { clientX: 44 + slot90 * 0.5, clientY: 100 })
+    let tooltip = svg.querySelector('.tr-tooltip')!
+    let box = tooltip.querySelector('.tr-tooltip-box')!
+    let innerSvg = tooltip.querySelector('svg')!
+    expect(Number(box.getAttribute('x'))).toBeGreaterThanOrEqual(0)
+    expect(Number(box.getAttribute('x')) + Number(box.getAttribute('width'))).toBeLessThanOrEqual(90)
+    expect(innerSvg.getAttribute('overflow')).toBe('hidden')
+    expect(Number(innerSvg.getAttribute('width'))).toBeLessThanOrEqual(Number(box.getAttribute('width')))
+
+    fireEvent.mouseMove(svg, { clientX: 44 + slot90 * 29.5, clientY: 100 })
+    tooltip = svg.querySelector('.tr-tooltip')!
+    box = tooltip.querySelector('.tr-tooltip-box')!
+    innerSvg = tooltip.querySelector('svg')!
+    expect(Number(box.getAttribute('x'))).toBeGreaterThanOrEqual(0)
+    expect(Number(box.getAttribute('x')) + Number(box.getAttribute('width'))).toBeLessThanOrEqual(90)
+    expect(Number(innerSvg.getAttribute('width'))).toBeLessThanOrEqual(Number(box.getAttribute('width')))
+  })
+
+  it('sanitizes negative/NaN/Infinity points and resets hover when switching range or serverId', async () => {
+    mockChartWidth(600)
+    const malformed = [
+      makePoint(0, -100, Number.NaN),
+      makePoint(1, Number.POSITIVE_INFINITY, 2048),
+      makePoint(2, 4096, -50),
+    ]
+    render(<TrafficTrend points={malformed} range="24h" stepSeconds={3600} mode="usage" />)
+    let svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' })
+    assertNoInvalidSvgNumbers(svg)
+    expect(svg.querySelector('[data-bar-index="0"]')).toBeNull()
+    expect(svg.querySelector('[data-bar-index="1"] .tr-bar-download')).toBeNull()
+    expect(svg.querySelector('[data-bar-index="1"] .tr-bar-upload')).toBeTruthy()
+    expect(svg.querySelector('[data-bar-index="2"] .tr-bar-download')).toBeTruthy()
+    expect(svg.querySelector('[data-bar-index="2"] .tr-bar-upload')).toBeNull()
+
+    const slotMalformed = (600 - 56 - 26) / 3
+    fireEvent.mouseMove(svg, { clientX: 56 + slotMalformed * 1.5, clientY: 100 })
+    let tooltip = svg.querySelector('.tr-tooltip')!
+    expect(within(tooltip as unknown as HTMLElement).getByText('0 B')).toBeTruthy()
+    expect(within(tooltip as unknown as HTMLElement).getAllByText('2.00 KB')).toHaveLength(2)
+
+    fireEvent.mouseMove(svg, { clientX: 56 + slotMalformed * 2.5, clientY: 100 })
+    tooltip = svg.querySelector('.tr-tooltip')!
+    expect(within(tooltip as unknown as HTMLElement).getByText('0 B')).toBeTruthy()
+    expect(within(tooltip as unknown as HTMLElement).getAllByText('4.00 KB')).toHaveLength(2)
+
+    // Switch range and serverId in ServerTraffic -> clears active hover cleanly
+    cleanup()
+    mockChartWidth(600)
+    const pts24h = Array.from({ length: 24 }, (_, i) => makePoint(i, 1024 * (i + 1), 512 * (i + 1)))
+    const pts7d = Array.from({ length: 7 }, (_, i) => makePoint(i, 2048 * (i + 1), 1024 * (i + 1), 86400))
+    const ptsServer2 = Array.from({ length: 3 }, (_, i) => makePoint(i, 4096 * (i + 1), 2048 * (i + 1), 86400))
+    vi.mocked(getServerTraffic).mockImplementation(async (id, r) => {
+      if (id === 1 && r === '24h') return makeSeries(pts24h, '24h', 3600)
+      if (id === 1 && r === '7d') return makeSeries(pts7d, '7d', 86400)
+      return makeSeries(ptsServer2, r, 86400)
+    })
+
+    const { rerender } = render(<ServerTraffic serverId={1} />)
+    await act(async () => {})
+
+    svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' })
+    const slot24 = (600 - 56 - 26) / 24
+    fireEvent.mouseMove(svg, { clientX: 56 + slot24 * 20.5, clientY: 100 })
+    expect(svg.querySelector('.tr-tooltip')).toBeTruthy()
+    expect(svg.querySelector('.tr-bar-slot-active')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('radio', { name: '7 天' }))
+    await act(async () => {})
+    svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' })
+    expect(svg.querySelector('.tr-tooltip')).toBeNull()
+    expect(svg.querySelector('.tr-bar-slot-active')).toBeNull()
+    expect(svg.querySelectorAll('.tr-bar-group')).toHaveLength(7)
+
+    const slot7 = (600 - 56 - 26) / 7
+    fireEvent.mouseMove(svg, { clientX: 56 + slot7 * 5.5, clientY: 100 })
+    expect(svg.querySelector('.tr-tooltip')).toBeTruthy()
+
+    rerender(<ServerTraffic serverId={2} />)
+    await act(async () => {})
+    svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' })
+    assertNoInvalidSvgNumbers(svg)
+    expect(svg.querySelector('.tr-tooltip')).toBeNull()
+    expect(svg.querySelector('.tr-bar-slot-active')).toBeNull()
+    expect(svg.querySelectorAll('.tr-bar-group')).toHaveLength(3)
   })
 })

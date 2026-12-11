@@ -130,6 +130,39 @@ function fmtCoord(n: number): number {
   return Number.isFinite(n) ? Number(n.toFixed(2)) : 0
 }
 
+function clientToSvgX(
+  svg: SVGSVGElement,
+  rect: DOMRect,
+  clientX: number,
+  clientY: number,
+  width: number,
+  height: number,
+): number {
+  const ctm = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null
+  if (ctm && Number.isFinite(ctm.a) && ctm.a !== 0) {
+    try {
+      const det = ctm.a * ctm.d - ctm.b * ctm.c
+      if (Number.isFinite(det) && det !== 0) {
+        if (typeof svg.createSVGPoint === 'function' && typeof ctm.inverse === 'function') {
+          const pt = svg.createSVGPoint()
+          pt.x = clientX
+          pt.y = clientY
+          const transformed = pt.matrixTransform(ctm.inverse())
+          if (Number.isFinite(transformed.x)) return transformed.x
+        }
+        const invX = (ctm.d * (clientX - ctm.e) - ctm.c * (clientY - ctm.f)) / det
+        if (Number.isFinite(invX)) return invX
+      }
+    } catch {
+      // Fall through to preserveAspectRatio="xMidYMid meet" mapping.
+    }
+  }
+  const scale = Math.min(rect.width / width, rect.height / height)
+  if (!Number.isFinite(scale) || scale <= 0) return Number.NaN
+  const offsetX = (rect.width - width * scale) / 2
+  return (clientX - rect.left - offsetX) / scale
+}
+
 function barSegmentPath(x: number, y: number, w: number, h: number, roundTop: boolean): string {
   const x1 = fmtCoord(x)
   const x2 = fmtCoord(x + w)
@@ -183,17 +216,16 @@ function computeStackedBarSegments(
 
   let gap = 0
   if (downH >= MIN_BAR_HEIGHT && upH >= MIN_BAR_HEIGHT && chartHeight >= MIN_BAR_HEIGHT * 2 + BAR_SEGMENT_GAP) {
-    const slack = downH + upH - MIN_BAR_HEIGHT * 2
-    if (slack >= BAR_SEGMENT_GAP) {
-      const half = BAR_SEGMENT_GAP / 2
-      if (downH - half >= MIN_BAR_HEIGHT && upH - half >= MIN_BAR_HEIGHT) {
-        downH -= half
-        upH -= half
-      } else if (downH >= upH) {
-        downH -= BAR_SEGMENT_GAP
-      } else {
-        upH -= BAR_SEGMENT_GAP
-      }
+    const downSlack = Math.max(0, downH - MIN_BAR_HEIGHT)
+    const upSlack = Math.max(0, upH - MIN_BAR_HEIGHT)
+    if (downSlack + upSlack >= BAR_SEGMENT_GAP) {
+      const downTake = Math.min(downSlack, BAR_SEGMENT_GAP / 2)
+      const upTake = Math.min(upSlack, BAR_SEGMENT_GAP - downTake)
+      const rem = BAR_SEGMENT_GAP - downTake - upTake
+      const extraDown = Math.min(downSlack - downTake, rem)
+      const extraUp = Math.min(upSlack - upTake, rem - extraDown)
+      downH = Math.max(MIN_BAR_HEIGHT, downH - (downTake + extraDown))
+      upH = Math.max(MIN_BAR_HEIGHT, upH - (upTake + extraUp))
       gap = BAR_SEGMENT_GAP
     } else if (downH + upH + BAR_SEGMENT_GAP <= chartHeight) {
       gap = BAR_SEGMENT_GAP
@@ -243,7 +275,9 @@ export const TrafficTrend = memo(function TrafficTrend({
   const right = width < 260 ? 18 : 26
   const top = 18
   const bottom = 34
-  const chartWidth = Math.max(1, width - left - right)
+  const rawPlotWidth = width - left - right
+  const hasUsagePlotArea = rawPlotWidth > 0
+  const chartWidth = Math.max(1, rawPlotWidth)
   const chartHeight = height - top - bottom
 
   const chart = useMemo(() => {
@@ -263,13 +297,30 @@ export const TrafficTrend = memo(function TrafficTrend({
       : []
 
     if (isUsage) {
+      if (!hasUsagePlotArea) {
+        return {
+          valueFor,
+          max: 1,
+          x: () => left,
+          y: () => top + chartHeight,
+          line: () => '',
+          labels: [] as { index: number; x: number; anchor: 'start' | 'middle' | 'end'; text: string }[],
+          gridLines: [] as { key: number; y: number; value: number; isBaseline: boolean; showLabel: boolean }[],
+          bars: [] as StackedBarItem[],
+          slot: 0,
+        }
+      }
       const n = points.length
       const totals = points.map((p) => safeNonNegative(p.download) + safeNonNegative(p.upload))
       const maxTotal = totals.length > 0 ? Math.max(0, ...totals) : 0
       const isAllZero = maxTotal === 0
       const max = Math.max(1, maxTotal)
       const slot = n > 0 ? chartWidth / n : chartWidth
-      const barW = n > 0 ? Math.min(28, Math.max(2, slot * 0.62), Math.max(1, slot - 1)) : 0
+      const barW = n > 0
+        ? (slot >= 3
+          ? Math.min(28, Math.max(2, slot * 0.62), slot - 1)
+          : Math.min(slot, Math.max(0.5, slot * 0.62)))
+        : 0
       const x = (index: number) => (n > 0 ? left + slot * (index + 0.5) : left + chartWidth / 2)
       const y = (value: number) => top + chartHeight - (value / max) * chartHeight
       const line = () => ''
@@ -337,17 +388,24 @@ export const TrafficTrend = memo(function TrafficTrend({
       showLabel: true,
     }))
     return { valueFor, max, x, y, line, labels, gridLines, bars: [] as StackedBarItem[], slot: chartWidth }
-  }, [points, range, stepSeconds, mode, width, left, top, chartWidth, chartHeight])
+  }, [points, range, stepSeconds, mode, width, left, top, chartWidth, chartHeight, hasUsagePlotArea])
 
-  const activeIndex = hoveredIndex === null || points.length === 0 ? null : Math.min(hoveredIndex, points.length - 1)
+  const activeIndex = hoveredIndex === null || points.length === 0 || (mode === 'usage' && !hasUsagePlotArea)
+    ? null
+    : Math.min(hoveredIndex, points.length - 1)
   const activePoint = activeIndex === null ? null : points[activeIndex]
 
-  const choosePoint = useCallback((clientX: number) => {
-    const rect = svgRef.current?.getBoundingClientRect()
-    if (!rect || rect.width <= 0 || points.length === 0) return
-    const plotX = ((clientX - rect.left) / rect.width) * width
+  const choosePoint = useCallback((clientX: number, clientY = 0) => {
+    const svg = svgRef.current
+    const rect = svg?.getBoundingClientRect()
+    if (!svg || !rect || rect.width <= 0 || points.length === 0) return
     if (mode === 'usage') {
-      if (plotX < left || plotX > left + chartWidth) {
+      if (!hasUsagePlotArea) {
+        setHoveredIndex(null)
+        return
+      }
+      const plotX = clientToSvgX(svg, rect, clientX, clientY, width, height)
+      if (!Number.isFinite(plotX) || plotX < left || plotX > left + chartWidth) {
         setHoveredIndex(null)
         return
       }
@@ -356,17 +414,21 @@ export const TrafficTrend = memo(function TrafficTrend({
       setHoveredIndex(idx)
       return
     }
+    const plotX = ((clientX - rect.left) / rect.width) * width
     const raw = ((plotX - left) / chartWidth) * (points.length - 1)
     setHoveredIndex(Math.max(0, Math.min(points.length - 1, Math.round(raw))))
-  }, [mode, points.length, width, left, chartWidth])
+  }, [mode, hasUsagePlotArea, points.length, width, height, left, chartWidth])
 
   const handleTouch = useCallback((event: TouchEvent<SVGSVGElement>) => {
     const touch = event.touches[0]
-    if (touch) choosePoint(touch.clientX)
+    if (touch) choosePoint(touch.clientX, touch.clientY)
   }, [choosePoint])
 
-  const tooltipWidth = Math.min(174, Math.max(96, width - 8))
+  const tooltipWidth = mode === 'usage'
+    ? Math.min(174, Math.max(0, width - 8))
+    : Math.min(174, Math.max(96, width - 8))
   const tooltipHeight = mode === 'usage' ? 104 : 80
+  const tooltipPad = Math.min(12, Math.floor(tooltipWidth / 8))
   const tooltipX = activeIndex === null
     ? 0
     : Math.max(4, Math.min(Math.max(4, width - tooltipWidth - 4), chart.x(activeIndex) - tooltipWidth / 2))
@@ -381,14 +443,14 @@ export const TrafficTrend = memo(function TrafficTrend({
         viewBox={`0 0 ${width} ${height}`}
         role="img"
         aria-label={mode === 'rate' ? '上传下载实时速度趋势图' : '上传下载历史用量柱状图'}
-        onMouseMove={(event) => choosePoint(event.clientX)}
+        onMouseMove={(event) => choosePoint(event.clientX, event.clientY)}
         onMouseLeave={() => setHoveredIndex(null)}
         onTouchStart={handleTouch}
         onTouchMove={handleTouch}
         onTouchEnd={() => setHoveredIndex(null)}
         onTouchCancel={() => setHoveredIndex(null)}
       >
-        {mode === 'usage' && activeIndex !== null && points.length > 0 && (
+        {mode === 'usage' && hasUsagePlotArea && activeIndex !== null && points.length > 0 && (
           <rect
             x={left + activeIndex * chart.slot}
             y={top}
@@ -402,7 +464,7 @@ export const TrafficTrend = memo(function TrafficTrend({
           <g key={key}>
             <line
               x1={left}
-              x2={width - right}
+              x2={mode === 'usage' ? left + chartWidth : width - right}
               y1={gridY}
               y2={gridY}
               className={isBaseline ? 'tr-grid-baseline' : 'tr-grid-line'}
@@ -441,25 +503,29 @@ export const TrafficTrend = memo(function TrafficTrend({
         ))}
         {activeIndex !== null && activePoint && (
           mode === 'usage' ? (
-            <g className="tr-tooltip" pointerEvents="none">
-              <rect x={tooltipX} y={tooltipY} width={tooltipWidth} height={tooltipHeight} rx="8" className="tr-tooltip-box" />
-              <text x={tooltipX + 12} y={tooltipY + 20} className="tr-tooltip-time">{tooltipTime(activePoint.time, range)}</text>
-              <rect x={tooltipX + 12} y={tooltipY + 32} width={8} height={8} rx={2} className="tr-bar-download" aria-hidden="true" />
-              <text x={tooltipX + 25} y={tooltipY + 40} className="tr-tooltip-label">下载</text>
-              <text x={tooltipX + tooltipWidth - 12} y={tooltipY + 40} textAnchor="end" className="tr-tooltip-value">
-                {formatBytes(safeNonNegative(activePoint.download))}
-              </text>
-              <rect x={tooltipX + 12} y={tooltipY + 51} width={8} height={8} rx={2} className="tr-bar-upload" aria-hidden="true" />
-              <text x={tooltipX + 25} y={tooltipY + 59} className="tr-tooltip-label">上传</text>
-              <text x={tooltipX + tooltipWidth - 12} y={tooltipY + 59} textAnchor="end" className="tr-tooltip-value">
-                {formatBytes(safeNonNegative(activePoint.upload))}
-              </text>
-              <line x1={tooltipX + 12} x2={tooltipX + tooltipWidth - 12} y1={tooltipY + 70} y2={tooltipY + 70} className="tr-tooltip-divider" />
-              <text x={tooltipX + 12} y={tooltipY + 90} className="tr-tooltip-label">合计</text>
-              <text x={tooltipX + tooltipWidth - 12} y={tooltipY + 90} textAnchor="end" className="tr-tooltip-value tr-tooltip-total">
-                {formatBytes(safeNonNegative(activePoint.download) + safeNonNegative(activePoint.upload))}
-              </text>
-            </g>
+            hasUsagePlotArea && tooltipWidth > 0 && (
+              <g className="tr-tooltip" pointerEvents="none">
+                <rect x={tooltipX} y={tooltipY} width={tooltipWidth} height={tooltipHeight} rx="8" className="tr-tooltip-box" />
+                <svg x={tooltipX} y={tooltipY} width={tooltipWidth} height={tooltipHeight} overflow="hidden">
+                  <text x={tooltipPad} y={20} className="tr-tooltip-time">{tooltipTime(activePoint.time, range)}</text>
+                  <rect x={tooltipPad} y={32} width={8} height={8} rx={2} className="tr-bar-download" aria-hidden="true" />
+                  <text x={tooltipPad + 13} y={40} className="tr-tooltip-label">下载</text>
+                  <text x={tooltipWidth - tooltipPad} y={40} textAnchor="end" className="tr-tooltip-value">
+                    {formatBytes(safeNonNegative(activePoint.download))}
+                  </text>
+                  <rect x={tooltipPad} y={51} width={8} height={8} rx={2} className="tr-bar-upload" aria-hidden="true" />
+                  <text x={tooltipPad + 13} y={59} className="tr-tooltip-label">上传</text>
+                  <text x={tooltipWidth - tooltipPad} y={59} textAnchor="end" className="tr-tooltip-value">
+                    {formatBytes(safeNonNegative(activePoint.upload))}
+                  </text>
+                  <line x1={tooltipPad} x2={tooltipWidth - tooltipPad} y1={70} y2={70} className="tr-tooltip-divider" />
+                  <text x={tooltipPad} y={90} className="tr-tooltip-label">合计</text>
+                  <text x={tooltipWidth - tooltipPad} y={90} textAnchor="end" className="tr-tooltip-value tr-tooltip-total">
+                    {formatBytes(safeNonNegative(activePoint.download) + safeNonNegative(activePoint.upload))}
+                  </text>
+                </svg>
+              </g>
+            )
           ) : (
             <g className="tr-tooltip" pointerEvents="none">
               <line x1={chart.x(activeIndex)} x2={chart.x(activeIndex)} y1={top} y2={top + chartHeight} className="tr-crosshair" />
@@ -704,7 +770,7 @@ export default function ServerTraffic({
           ) : data && data.points.length === 0 ? (
             <div className="tr-chart-empty">暂无数据</div>
           ) : data ? (
-            <TrafficTrend points={data.points} range={range} stepSeconds={data.step_seconds} mode="usage" />
+            <TrafficTrend key={serverId} points={data.points} range={range} stepSeconds={data.step_seconds} mode="usage" />
           ) : (
             <div className="tr-chart-empty">{loading ? '读取中…' : '暂无数据'}</div>
           )}
