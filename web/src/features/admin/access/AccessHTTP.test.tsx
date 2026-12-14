@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCustomNode, listCustomNodeSubscriptions, syncCustomNodeSubscription, updateCustomNode } from '../../../api'
 import type { CustomNode, CustomNodeSubscription } from '../../../api'
 import { message } from '../../../ui'
+import { ProtocolTag } from '../servers/ServerTraffic'
 import { CustomNodesPanel } from './Access'
 
 vi.mock('../../../api', async (importOriginal) => ({
@@ -211,5 +212,66 @@ describe('external HTTP and SOCKS proxy forms', () => {
     const input = await screen.findByLabelText('混淆密码') as HTMLInputElement
     expect(input.type).toBe('text')
     expect(input.value).toBe('obfs-visible-key')
+  })
+
+  it('shows snell:// URI hint, renders WireGuard/SSH protocol tags and structured forms cleanly', async () => {
+    const extraNodes: CustomNode[] = [
+      {
+        ...node,
+        id: 10,
+        name: 'WG Node',
+        protocol: 'wireguard',
+        address: 'wg.example.com',
+        port: 51820,
+        params: { private_key: 'priv', public_key: 'pub', ip: '10.0.0.2/32' },
+      },
+      {
+        ...node,
+        id: 11,
+        name: 'SSH Node',
+        protocol: 'ssh',
+        address: 'ssh.example.com',
+        port: 22,
+        params: { username: 'root', password: 'pw' },
+      },
+    ]
+    await showNodes(extraNodes)
+    expect(screen.getByText('WireGuard')).toBeTruthy()
+    expect(screen.getByText('SSH')).toBeTruthy()
+
+    // Check ProtocolTag labels in ServerTraffic
+    const { container } = render(
+      <div>
+        <ProtocolTag type="wireguard" />
+        <ProtocolTag type="ssh" />
+        <ProtocolTag type="snell" />
+      </div>,
+    )
+    expect(container.textContent).toContain('WireGuard')
+    expect(container.textContent).toContain('SSH')
+    expect(container.textContent).toContain('Snell')
+
+    // Open Create modal and verify snell:// hint and WireGuard / SSH structured forms
+    fireEvent.click(screen.getByRole('button', { name: '新增节点' }))
+    expect(screen.getByText(/snell:\/\//)).toBeTruthy()
+    expect(screen.getByText(/wireguard:\/\//)).toBeTruthy()
+    expect(screen.getByText(/ssh:\/\//)).toBeTruthy()
+
+    await select(/^协议/, 'WireGuard')
+    fireEvent.change(screen.getByLabelText('地址'), { target: { value: 'wg.example.com' } })
+    fireEvent.change(screen.getByLabelText('端口'), { target: { value: '51820' } })
+    fireEvent.change(screen.getByLabelText(/私钥/), { target: { value: 'priv-key' } })
+    fireEvent.change(screen.getByLabelText(/对端公钥/), { target: { value: 'pub-key' } })
+    fireEvent.change(screen.getByLabelText(/IPv4 地址/), { target: { value: '10.0.0.2/32' } })
+    expect(await saveCreate()).toMatchObject({
+      protocol: 'wireguard',
+      address: 'wg.example.com',
+      port: 51820,
+      params: {
+        private_key: 'priv-key',
+        public_key: 'pub-key',
+        ip: '10.0.0.2/32',
+      },
+    })
   })
 })

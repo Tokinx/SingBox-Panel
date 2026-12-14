@@ -1,0 +1,416 @@
+/* Clash.Meta templates, structured rule/override editor, and preview modal — Design A. */
+
+.clash-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.clash-card {
+  border: 1px solid var(--console-border);
+  border-radius: var(--app-radius);
+  background: var(--console-container);
+  overflow: hidden;
+}
+
+.clash-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--console-border);
+  background: var(--console-surface);
+}
+
+.clash-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.clash-card-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--console-ink);
+}
+
+.clash-card-count {
+  color: var(--console-faint);
+  font-family: var(--app-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clash-card-body {
+  padding: 16px 18px;
+}
+
+.clash-card-body-flush {
+  padding: 0;
+}
+
+.clash-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.clash-field-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--console-ink);
+}
+
+.clash-field-hint {
+  font-size: 12px;
+  color: var(--console-muted);
+}
+
+.clash-options-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.clash-control-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.clash-switch-pair {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--console-border);
+}
+
+.clash-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--console-border);
+  border-radius: var(--app-radius-control);
+  background: var(--console-surface);
+}
+
+.clash-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.clash-switch-text strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--console-ink);
+}
+
+.clash-switch-text small {
+  font-size: 12px;
+  color: var(--console-faint);
+}
+
+.clash-editor-alert {
+  margin-top: 14px;
+}
+
+/* Structured Rule Providers & Custom Rules */
+.clash-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.clash-row {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+}
+
+.clash-row + .clash-row {
+  border-top: 1px solid var(--console-border);
+}
+
+.clash-row-head {
+  background: var(--console-surface);
+  color: var(--console-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--console-border);
+}
+
+.clash-rp-grid {
+  grid-template-columns: 44px minmax(110px, 1fr) 116px minmax(160px, 2fr) minmax(110px, 1fr) 64px 36px;
+}
+
+.clash-rule-grid {
+  grid-template-columns: 44px minmax(0, 1fr) 64px 36px;
+}
+
+.clash-row-empty {
+  padding: 24px 18px;
+  text-align: center;
+  color: var(--console-faint);
+  font-size: 13px;
+}
+
+.clash-code.ui-input,
+.clash-code {
+  font-family: var(--app-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
+.clash-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--console-muted);
+}
+
+.clash-hint code {
+  padding: 1px 6px;
+  border: 1px solid var(--console-border);
+  border-radius: 4px;
+  background: var(--console-surface);
+  color: var(--console-ink);
+  font-family: var(--app-mono);
+  font-size: 11.5px;
+}
+
+.clash-mode-note {
+  font-size: 12px;
+  color: var(--console-warning-text);
+}
+
+/* Templates page */
+.clash-tpl-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.clash-tpl-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+}
+
+.clash-tpl-item + .clash-tpl-item {
+  border-top: 1px solid var(--console-border);
+}
+
+.clash-tpl-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.clash-tpl-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.clash-tpl-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--console-ink);
+}
+
+.clash-tpl-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12.5px;
+  color: var(--console-muted);
+}
+
+.clash-tag-modified {
+  color: var(--console-warning-text);
+  border-color: var(--console-warning);
+}
+
+.clash-tpl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.clash-bar-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--console-border);
+  border-radius: var(--app-radius);
+  background: var(--console-container);
+}
+
+.clash-bar-preview-user {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.clash-bar-preview-user .ui-select {
+  width: 220px;
+}
+
+.clash-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Preview modal */
+.clash-preview-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.clash-preview-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--console-border);
+  border-radius: var(--app-radius-pop);
+  overflow: hidden;
+}
+
+.clash-preview-stats > div {
+  padding: 10px 14px;
+}
+
+.clash-preview-stats > div + div {
+  border-left: 1px solid var(--console-border);
+}
+
+.clash-preview-stats span {
+  display: block;
+  font-size: 12px;
+  color: var(--console-muted);
+}
+
+.clash-preview-stats b {
+  display: block;
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--console-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-modal-body pre.clash-preview-pre {
+  margin: 0;
+  padding: 14px 16px;
+  max-height: min(calc(54 * var(--dvh)), 500px);
+  overflow: auto;
+  border: 1px solid var(--console-border);
+  border-radius: var(--app-radius-pop);
+  background: var(--console-surface);
+  color: var(--console-ink);
+  font-family: var(--app-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.clash-preview-warnings {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+/* UserDetail Clash config section */
+.clash-user-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.clash-inherit-box {
+  padding: 16px 18px;
+  border: 1px solid var(--console-border);
+  border-radius: var(--app-radius);
+  background: var(--console-container);
+  color: var(--console-muted);
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .clash-row-head {
+    display: none;
+  }
+
+  .clash-rp-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 12px 16px;
+  }
+
+  .clash-rule-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 12px 16px;
+  }
+}
+
+@media (max-width: 767px) {
+  .clash-options-grid,
+  .clash-switch-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .clash-bar-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .clash-bar-preview-user,
+  .clash-bar-preview-user .ui-select {
+    width: 100%;
+  }
+}

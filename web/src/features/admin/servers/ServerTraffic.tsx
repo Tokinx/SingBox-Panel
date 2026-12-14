@@ -62,6 +62,9 @@ const PROTOCOL_LABELS: Record<string, string> = {
   socks: 'SOCKS',
   socks5: 'SOCKS5',
   snell: 'Snell',
+  ssh: 'SSH',
+  wireguard: 'WireGuard',
+  wg: 'WireGuard',
   mixed: 'Mixed',
 }
 

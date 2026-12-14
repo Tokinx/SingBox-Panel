@@ -76,4 +76,40 @@ describe('buildCustomNodeParams', () => {
       http_path: '/connect', http_headers: { 'X-Test': ['one', 'two'] }, alpn: 'http/1.1', fingerprint: 'firefox',
     })
   })
+
+  it('builds SSH and WireGuard params while omitting empty optional fields and clearing dash aliases', () => {
+    expect(buildCustomNodeParams(null, { protocol: 'ssh', username: 'root', password: 'secret' })).toEqual({
+      username: 'root',
+      password: 'secret',
+    })
+
+    const wgNode: CustomNode = {
+      ...importedNode,
+      protocol: 'wireguard',
+      params: {
+        'private-key': 'old-priv',
+        'public-key': 'old-pub',
+        'allowed-ips': ['0.0.0.0/0'],
+        ip: '10.0.0.2/32',
+        mtu: 1420,
+      },
+    }
+    expect(
+      buildCustomNodeParams(wgNode, {
+        protocol: 'wireguard',
+        private_key: 'new-priv',
+        public_key: 'new-pub',
+        ip: '10.0.0.3/32',
+        ipv6: '',
+        allowed_ips: '0.0.0.0/0, ::/0',
+        mtu: null,
+        persistent_keepalive: undefined,
+      }),
+    ).toEqual({
+      private_key: 'new-priv',
+      public_key: 'new-pub',
+      ip: '10.0.0.3/32',
+      allowed_ips: '0.0.0.0/0, ::/0',
+    })
+  })
 })

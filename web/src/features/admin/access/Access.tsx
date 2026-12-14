@@ -80,6 +80,9 @@ const nodeTypeLabel: Record<string, string> = {
   socks: 'SOCKS',
   socks5: 'SOCKS5',
   snell: 'Snell',
+  ssh: 'SSH',
+  wireguard: 'WireGuard',
+  wg: 'WireGuard',
   mixed: 'Mixed',
 }
 
@@ -133,6 +136,11 @@ function formatProtocolDisplayName(typ: string): string {
       return 'AnyTLS'
     case 'snell':
       return 'Snell'
+    case 'ssh':
+      return 'SSH'
+    case 'wireguard':
+    case 'wg':
+      return 'WireGuard'
     default:
       return typ.toUpperCase()
   }
@@ -1041,6 +1049,10 @@ const detailParamLabels: Record<string, string> = {
   obfs: '混淆', obfs_password: '混淆密码', up_mbps: '上行 Mbps', down_mbps: '下行 Mbps',
   version: '版本', obfs_mode: '混淆模式', mode: '模式', security: '加密', alter_id: 'AlterId',
   http_path: 'HTTP Path', http_headers: 'HTTP Headers',
+  private_key: '私钥', public_key: '公钥', pre_shared_key: '预共享密钥',
+  ip: 'IP', ipv6: 'IPv6', allowed_ips: 'AllowedIPs', dns: 'DNS', mtu: 'MTU',
+  reserved: 'Reserved', persistent_keepalive: 'Keepalive', dialer_proxy: '前置节点',
+  remote_dns_resolve: '远程 DNS 解析',
 }
 
 function nodeDisplayName(node: CustomNode) {
@@ -1270,6 +1282,7 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
   const openNodeEdit = (n: CustomNode) => {
     setEditingNode(n)
     const p = n.params ?? {}
+    const rawAllowed = p.allowed_ips ?? p['allowed-ips']
     nodeForm.resetFields()
     nodeForm.setFieldsValue({
       name: n.name,
@@ -1309,6 +1322,18 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
       snell_obfs_host: p.obfs_host,
       snell_mode: p.mode === 'default' ? '' : (p.mode ?? ''),
       username: p.username,
+      private_key: p.private_key ?? p['private-key'],
+      public_key: p.public_key ?? p['public-key'],
+      pre_shared_key: p.pre_shared_key ?? p['pre-shared-key'],
+      ip: p.ip ?? p.ipv4,
+      ipv6: p.ipv6,
+      allowed_ips: Array.isArray(rawAllowed) ? rawAllowed.join(', ') : rawAllowed,
+      dns: Array.isArray(p.dns) ? p.dns.join(', ') : p.dns,
+      mtu: p.mtu,
+      reserved: Array.isArray(p.reserved) ? p.reserved.join(', ') : p.reserved,
+      persistent_keepalive: p.persistent_keepalive ?? p['persistent-keepalive'],
+      dialer_proxy: p.dialer_proxy ?? p['dialer-proxy'],
+      remote_dns_resolve: !!(p.remote_dns_resolve ?? p['remote-dns-resolve']),
       all_users: n.all_users,
       enabled: n.enabled,
     })
@@ -1854,9 +1879,13 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
               filterOption={(input, option) => (option?.value ?? '').toLowerCase().includes(input.toLowerCase())}
             />
           </Form.Item>
-          <Form.Item name="link" label="URI 链接">
+          <Form.Item
+            name="link"
+            label="URI 链接"
+            extra="支持 vless://、vmess://、trojan://、ss://、hy2://、tuic://、anytls://、snell://、wireguard://、ssh://、socks://、http://"
+          >
             <Input.TextArea
-              placeholder="支持 vless://、http:// 等节点 URI"
+              placeholder="支持 vless://、snell://、wireguard://、ssh:// 等节点 URI"
               autoSize={{ minRows: 2, maxRows: 4 }}
               spellCheck={false}
             />
@@ -1882,6 +1911,8 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
                     { value: 'http', label: 'HTTP / HTTPS' },
                     { value: 'socks', label: 'SOCKS5' },
                     { value: 'snell', label: 'Snell' },
+                    { value: 'wireguard', label: 'WireGuard' },
+                    { value: 'ssh', label: 'SSH' },
                     { value: 'mixed', label: 'Mixed (HTTP+SOCKS5)' },
                   ]}
                 />
@@ -1914,6 +1945,64 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
                   </Form.Item>
                   <Form.Item name="password" label="密码">
                     <Input.Password autoComplete="new-password" />
+                  </Form.Item>
+                </>
+              )}
+              {nodeProtocol === 'ssh' && (
+                <>
+                  <Form.Item name="username" label="用户名" rules={[{ required: true, whitespace: true, message: '请填写用户名' }]}>
+                    <Input autoComplete="off" placeholder="root" />
+                  </Form.Item>
+                  <Form.Item name="password" label="密码" rules={[{ required: true, message: '请填写密码' }]}>
+                    <Input.Password autoComplete="new-password" />
+                  </Form.Item>
+                </>
+              )}
+              {nodeProtocol === 'wireguard' && (
+                <>
+                  <Form.Item name="private_key" label="私钥 (Private Key)" rules={[{ required: true, whitespace: true, message: '请填写私钥' }]}>
+                    <Input spellCheck={false} placeholder="Base64 私钥" />
+                  </Form.Item>
+                  <Form.Item name="public_key" label="对端公钥 (Public Key)" rules={[{ required: true, whitespace: true, message: '请填写对端公钥' }]}>
+                    <Input spellCheck={false} placeholder="Base64 公钥" />
+                  </Form.Item>
+                  <div className="um-form-grid">
+                    <Form.Item name="ip" label="IPv4 地址" rules={[{ required: true, whitespace: true, message: '请填写 IPv4 地址' }]}>
+                      <Input spellCheck={false} placeholder="10.0.0.2/32" />
+                    </Form.Item>
+                    <Form.Item name="ipv6" label="IPv6 地址">
+                      <Input spellCheck={false} placeholder="fd00::2/128" />
+                    </Form.Item>
+                  </div>
+                  <Form.Item name="pre_shared_key" label="预共享密钥 (Pre-Shared Key)">
+                    <Input spellCheck={false} placeholder="可选" />
+                  </Form.Item>
+                  <div className="um-form-grid">
+                    <Form.Item name="allowed_ips" label="AllowedIPs">
+                      <Input spellCheck={false} placeholder="0.0.0.0/0, ::/0" />
+                    </Form.Item>
+                    <Form.Item name="dns" label="DNS">
+                      <Input spellCheck={false} placeholder="1.1.1.1, 8.8.8.8" />
+                    </Form.Item>
+                  </div>
+                  <div className="um-form-grid">
+                    <Form.Item name="mtu" label="MTU">
+                      <InputNumber precision={0} min={576} max={9000} style={{ width: '100%' }} placeholder="1420" />
+                    </Form.Item>
+                    <Form.Item name="persistent_keepalive" label="Persistent Keepalive (秒)">
+                      <InputNumber precision={0} min={0} max={65535} style={{ width: '100%' }} placeholder="25" />
+                    </Form.Item>
+                  </div>
+                  <div className="um-form-grid">
+                    <Form.Item name="reserved" label="Reserved">
+                      <Input spellCheck={false} placeholder="0, 0, 0" />
+                    </Form.Item>
+                    <Form.Item name="dialer_proxy" label="前置代理 (Dialer Proxy)">
+                      <Input spellCheck={false} placeholder="可选代理名称" />
+                    </Form.Item>
+                  </div>
+                  <Form.Item name="remote_dns_resolve" label="远程 DNS 解析" valuePropName="checked">
+                    <Switch />
                   </Form.Item>
                 </>
               )}
@@ -2108,7 +2197,16 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
                   </Form.Item>
                   <div className="um-form-grid">
                     <Form.Item name="snell_version" label="版本">
-                      <Select options={[{ value: 5, label: 'v5' }, { value: 6, label: 'v6' }]} />
+                      <Select
+                        options={[
+                          { value: 1, label: 'v1' },
+                          { value: 2, label: 'v2' },
+                          { value: 3, label: 'v3' },
+                          { value: 4, label: 'v4' },
+                          { value: 5, label: 'v5' },
+                          { value: 6, label: 'v6' },
+                        ]}
+                      />
                     </Form.Item>
                     {nodeSnellVersion === 6 ? (
                       <Form.Item name="snell_mode" label="模式">
@@ -2124,9 +2222,16 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
                     ) : (
                       <>
                         <Form.Item name="snell_obfs_mode" label="混淆">
-                          <Select options={[{ value: 'none', label: '无' }, { value: 'http', label: 'http' }, { value: 'tls', label: 'tls' }]} />
+                          <Select
+                            options={[
+                              { value: 'none', label: '无' },
+                              { value: 'http', label: 'http' },
+                              { value: 'tls', label: 'tls' },
+                              { value: 'shadow-tls', label: 'shadow-tls' },
+                            ]}
+                          />
                         </Form.Item>
-                        {(nodeSnellObfsMode === 'http' || nodeSnellObfsMode === 'tls') && (
+                        {(nodeSnellObfsMode === 'http' || nodeSnellObfsMode === 'tls' || nodeSnellObfsMode === 'shadow-tls') && (
                           <Form.Item name="snell_obfs_host" label="混淆 Host">
                             <Input placeholder="bing.com" />
                           </Form.Item>

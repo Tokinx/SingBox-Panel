@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../../App'
-import { createUser, getMe, getOverview, getServersMeta, getSubscriptionSync, getUser, getUserAccess, listUsers, listServers, listCustomNodes, resetSub, updateUserAccess, updateUser } from '../../../api'
+import { createUser, getMe, getOverview, getServersMeta, getSubscriptionSync, getUser, getUserAccess, getUserClashConfig, listClashTemplates, listUsers, listServers, listCustomNodes, previewClashConfig, resetSub, updateUserAccess, updateUser, updateUserClashConfig } from '../../../api'
 import type { CustomNode, UserAccess } from '../../../api'
+import { createDefaultClashConfig } from '../clash/clashConfigDefaults'
 import { TooltipProvider } from '../../../components/ui/tooltip'
 import { ThemePreferenceProvider } from '../../../themePreference'
 import { useAuth } from '../../../store'
@@ -16,6 +17,7 @@ vi.mock('../../../api', async (importOriginal) => ({
   listUsers: vi.fn(), listServers: vi.fn(), listCustomNodes: vi.fn(), getMe: vi.fn(),
   getServersMeta: vi.fn(), getOverview: vi.fn(), createUser: vi.fn(),
   getUser: vi.fn(), getUserAccess: vi.fn(), resetSub: vi.fn(), updateUserAccess: vi.fn(), updateUser: vi.fn(), getSubscriptionSync: vi.fn(),
+  getUserClashConfig: vi.fn(), updateUserClashConfig: vi.fn(), listClashTemplates: vi.fn(), previewClashConfig: vi.fn(),
 }))
 vi.mock('../../../util', async (importOriginal) => ({ ...await importOriginal<typeof import('../../../util')>(), copyToClipboard: vi.fn() }))
 const admin = { id: 1, email: 'admin', role: 'admin', enabled: true, server_ids: [], inbound_ids: [] } as unknown as User
@@ -72,6 +74,26 @@ beforeEach(() => {
   vi.mocked(getUserAccess).mockResolvedValue(structuredClone(access))
   vi.mocked(updateUserAccess).mockImplementation(async (id, body) => ({ ...body, user_id: id, server_wide: false }))
   vi.mocked(updateUser).mockImplementation(async (id, body) => ({ ...alice, email: body.email ?? alice.email, id }))
+  vi.mocked(getUserClashConfig).mockResolvedValue({
+    mode: 'inherit',
+    config: createDefaultClashConfig(),
+    effective: createDefaultClashConfig(),
+  })
+  vi.mocked(updateUserClashConfig).mockImplementation(async (_id, body) => ({
+    mode: body.mode,
+    config: body.config,
+    effective: body.config,
+  }))
+  vi.mocked(listClashTemplates).mockResolvedValue({
+    builtin: [{ id: 'meta-default', name: 'Clash.Meta 默认模板', content: 'proxies: []', is_modified: false }],
+    custom: [],
+  })
+  vi.mocked(previewClashConfig).mockResolvedValue({
+    yaml: 'proxies:\n  - name: Tokyo\n',
+    proxy_count: 1,
+    country_group_count: 1,
+    warnings: [],
+  })
   vi.mocked(copyToClipboard).mockResolvedValue(undefined)
 })
 afterEach(() => { cleanup(); routers.forEach((router) => router.dispose()); routers = []; useAuth.setState({ token: null, user: null }); vi.unstubAllGlobals() })
@@ -150,7 +172,12 @@ describe('editing a selected user subscription', () => {
   it('copies the selected user URL in each format without switching the admin session', async () => {
     mount('/admin/users/2')
     await screen.findByRole('heading', { name: 'alice' })
-    for (const [label, target] of [['Surge', 'surge'], ['ClashMeta', 'clash'], ['Shadowrocket', 'shadowrocket']]) {
+    for (const [label, target] of [
+      ['Surge', 'surge'],
+      ['ClashMeta', 'clash'],
+      ['ClashMeta（节点）', 'clash&nodes=1'],
+      ['Shadowrocket', 'shadowrocket'],
+    ]) {
       const button = screen.getByRole('button', { name: `复制 ${label} 订阅链接` })
       const logo = button.querySelector('img')!
       expect(logo.getAttribute('width')).toBe('28')
@@ -162,6 +189,30 @@ describe('editing a selected user subscription', () => {
     expect(getMe).not.toHaveBeenCalled()
     expect(useAuth.getState().user).toEqual(admin)
     expect(screen.queryByRole('button', { name: '重置链接' })).toBeNull()
+  })
+
+  it('switches user Clash config to custom mode, saves it, and previews rendered YAML', async () => {
+    mount('/admin/users/2')
+    await screen.findByRole('heading', { name: 'alice' })
+    const nav = screen.getByRole('navigation', { name: '主导航' })
+    expect(within(nav).getByRole('link', { name: '模板' }).getAttribute('href')).toBe('/admin/templates')
+
+    fireEvent.click(await screen.findByRole('radio', { name: '自定义配置' }))
+    fireEvent.click(await screen.findByRole('switch', { name: 'IPv4 优先' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+
+    await waitFor(() =>
+      expect(updateUserClashConfig).toHaveBeenCalledWith(2, {
+        mode: 'custom',
+        config: expect.objectContaining({
+          options: expect.objectContaining({ ipv4_prefer: true }),
+        }),
+      }),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '预览配置' }))
+    const dialog = await screen.findByRole('dialog', { name: 'alice · Clash 配置预览' })
+    await within(dialog).findByText(/name: Tokyo/)
   })
 
   it('saves names and keyboard ordering for the target user, then reloads them', async () => {

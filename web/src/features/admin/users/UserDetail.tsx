@@ -10,6 +10,7 @@ import { Button, Modal, message } from '../../../ui'
 import { PageHeader, Section } from '../../../ui/Page'
 import { MODAL_SM } from '../../../ui/modal'
 import { UserAccessEditor } from '../access/Access'
+import { UserClashConfigSection } from '../clash/UserClashConfigSection'
 import { SubscriptionLinks } from '../../user/SubscriptionLinks'
 import { SubscriptionSyncStatus } from '../../user/SubscriptionSyncStatus'
 import { SubscriptionHistory, UserAccountDialog } from './UserDialogs'
@@ -90,6 +91,7 @@ function Detail({ id }: { id: number }) {
           {currentUser?.id === id && <SubscriptionSyncStatus key={data.subscription_url} initial={resetSync} />}
         </Section>
         <Section title="节点分配"><UserAccessEditor userId={id} onStateChange={setDraft} /></Section>
+        <Section title="Clash 配置"><UserClashConfigSection userId={id} userEmail={data.user.email} /></Section>
         {editing && <UserAccountDialog user={data.user} onClose={() => setEditing(false)} onSaved={savedAccount} />}
         <SubscriptionHistory user={data.user} open={historyOpen} onClose={() => setHistoryOpen(false)} />
       </>}

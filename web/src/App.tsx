@@ -14,6 +14,7 @@ const Servers = lazy(() => import('./features/admin/servers/Servers'))
 const ServerDetail = lazy(() => import('./features/admin/servers/ServerDetail'))
 const ExternalNodes = lazy(() => import('./features/admin/nodes/ExternalNodes'))
 const RuleSets = lazy(() => import('./features/admin/servers/RuleSets'))
+const ClashTemplatesPage = lazy(() => import('./features/admin/clash/ClashTemplatesPage'))
 const Users = lazy(() => import('./features/admin/users/UsersPage'))
 const UserDetail = lazy(() => import('./features/admin/users/UserDetail'))
 const Settings = lazy(() => import('./features/admin/settings/Settings'))
@@ -80,6 +81,7 @@ export default function App() {
           <Route path="/admin/servers" element={<Servers />} />
           <Route path="/admin/servers/:id/:section?" element={<ServerDetail />} />
           <Route path="/admin/rulesets" element={<RuleSets />} />
+          <Route path="/admin/templates" element={<ClashTemplatesPage />} />
           <Route path="/admin/traffic" element={<ServerSectionRedirect />} />
           <Route path="/admin/users" element={<Users />} />
           <Route path="/admin/users/:id" element={<UserDetail />} />

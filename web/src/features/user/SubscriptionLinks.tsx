@@ -6,6 +6,7 @@ import '../../styles/settings-user.css'
 const CLIENTS = [
   { kind: 'surge', label: 'Surge', logo: 'surge.png', target: 'surge' },
   { kind: 'clashmeta', label: 'ClashMeta', logo: 'clashmeta.png', target: 'clash' },
+  { kind: 'clashmeta-nodes', label: 'ClashMeta（节点）', logo: 'clashmeta.png', target: 'clash&nodes=1' },
   { kind: 'shadowrocket', label: 'Shadowrocket', logo: 'shadowrocket.png', target: 'shadowrocket' },
 ]
 

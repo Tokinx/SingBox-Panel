@@ -12,6 +12,12 @@ const PARAM_FIELDS: Record<string, readonly string[]> = {
   hysteria: ['password', 'obfs', 'obfs_password', 'up_mbps', 'down_mbps'],
   shadowsocks: ['password', 'method', 'ss_plugin'],
   snell: ['psk', 'snell_version', 'snell_obfs_mode', 'snell_obfs_host', 'snell_mode'],
+  ssh: ['username', 'password'],
+  wireguard: [
+    'private_key', 'public_key', 'pre_shared_key', 'ip', 'ipv6',
+    'allowed_ips', 'dns', 'mtu', 'reserved', 'persistent_keepalive',
+    'dialer_proxy', 'remote_dns_resolve',
+  ],
   http: ['username', 'password', 'alpn', 'fingerprint'],
   socks: ['username', 'password'],
   mixed: ['username', 'password'],
@@ -49,6 +55,31 @@ export function buildCustomNodeParams(node: CustomNode | null, values: FormValue
       delete params.obfs
     } else {
       delete params.mode
+    }
+  }
+
+  if (protocol === 'wireguard') {
+    const dashAliases: Record<string, string> = {
+      private_key: 'private-key',
+      public_key: 'public-key',
+      pre_shared_key: 'pre-shared-key',
+      allowed_ips: 'allowed-ips',
+      persistent_keepalive: 'persistent-keepalive',
+      dialer_proxy: 'dialer-proxy',
+      remote_dns_resolve: 'remote-dns-resolve',
+    }
+    for (const [snake, dash] of Object.entries(dashAliases)) {
+      if (Object.prototype.hasOwnProperty.call(values, snake)) delete params[dash]
+    }
+    for (const numKey of ['mtu', 'persistent_keepalive'] as const) {
+      if (params[numKey] === null || params[numKey] === '' || params[numKey] === undefined) {
+        delete params[numKey]
+      }
+    }
+    for (const optKey of ['pre_shared_key', 'ipv6', 'allowed_ips', 'dns', 'reserved', 'dialer_proxy'] as const) {
+      if (typeof params[optKey] === 'string' && params[optKey].trim() === '') {
+        delete params[optKey]
+      }
     }
   }
 

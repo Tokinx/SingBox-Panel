@@ -415,3 +415,74 @@ export interface RemoteConfig {
   raw: string
   inbounds?: InboundBrief[]
 }
+
+export interface ClashBuiltinTemplate {
+  id: string
+  name: string
+  content: string
+  is_modified: boolean
+}
+
+export interface ClashCustomTemplate {
+  id: number
+  name: string
+  content: string
+  remark: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ClashTemplatesResponse {
+  builtin: ClashBuiltinTemplate[]
+  custom: ClashCustomTemplate[]
+}
+
+export type ClashCountryGroupMode = 'off' | 'select' | 'url-test'
+
+export interface ClashOptions {
+  node_list: boolean
+  country_group_mode: ClashCountryGroupMode
+  auto_flag: boolean
+  ipv4_prefer: boolean
+}
+
+export interface ClashRuleProvider {
+  enabled: boolean
+  name: string
+  behavior: 'domain' | 'ipcidr' | 'classical'
+  url: string
+  group: string
+  prepend: boolean
+}
+
+export interface ClashCustomRule {
+  enabled: boolean
+  value: string
+  prepend: boolean
+}
+
+export interface ClashRouting {
+  rule_providers: ClashRuleProvider[]
+  rules: ClashCustomRule[]
+}
+
+export interface ClashConfig {
+  template_mode: 'builtin' | 'custom'
+  template_id: string
+  options: ClashOptions
+  routing: ClashRouting
+  override_yaml: string
+}
+
+export interface UserClashConfig {
+  mode: 'inherit' | 'custom'
+  config: ClashConfig
+  effective: ClashConfig
+}
+
+export interface ClashPreviewResponse {
+  yaml: string
+  proxy_count: number
+  country_group_count: number
+  warnings: string[]
+}
