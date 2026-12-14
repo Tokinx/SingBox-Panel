@@ -101,13 +101,13 @@ export function SubscriptionLinks({
     setPickerOpen(true)
   }
 
-  const openPreview = async (profileId?: number, label?: string) => {
+  const openPreview = async (profileId: number, label: string) => {
     if (!userId) return
     previewAbort.current?.abort()
     const controller = new AbortController()
     previewAbort.current = controller
     const titlePrefix = userEmail ? `${userEmail} · ` : ''
-    setPreviewTitle(`${titlePrefix}${label || '仅导出节点'}`)
+    setPreviewTitle(`${titlePrefix}${label}`)
     setPreviewOpen(true)
     setPreviewLoading(true)
     setPreviewError(null)
@@ -116,7 +116,7 @@ export function SubscriptionLinks({
       const res = await previewClashConfig(
         {
           user_id: userId,
-          ...(profileId ? { profile_id: profileId } : {}),
+          profile_id: profileId,
         },
         controller.signal,
       )
@@ -201,35 +201,6 @@ export function SubscriptionLinks({
               )}
             </div>
           ))}
-
-          <div className="clash-copy-row">
-            <button
-              type="button"
-              className="clash-copy-pick"
-              onClick={() => {
-                setPickerOpen(false)
-                void copyLink(`${url}?target=clash`, 'ClashMeta（仅节点）')
-              }}
-            >
-              <span className="clash-copy-main">
-                <strong>仅导出节点</strong>
-                <small>只输出 proxies 节点列表，不应用模板与规则</small>
-              </span>
-              <span className="clash-copy-action">
-                <Copy /> 复制
-              </span>
-            </button>
-            {userId && (
-              <Button
-                type="text"
-                size="small"
-                icon={<Eye />}
-                aria-label="预览 仅导出节点"
-                title="预览"
-                onClick={() => void openPreview(undefined, '仅导出节点')}
-              />
-            )}
-          </div>
         </div>
       </Modal>
 

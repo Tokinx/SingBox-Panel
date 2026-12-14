@@ -180,7 +180,7 @@ describe('editing a selected user subscription', () => {
     expect(screen.queryByRole('button', { name: '重置链接' })).toBeNull()
   })
 
-  it('opens the ClashMeta profile selector when profiles exist and copies selected profile or node-only URL', async () => {
+  it('opens the ClashMeta profile selector when profiles exist and omits a default node-only option', async () => {
     vi.mocked(listClashProfiles).mockResolvedValue({
       profiles: [
         {
@@ -204,6 +204,7 @@ describe('editing a selected user subscription', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '复制 ClashMeta 订阅链接' }))
     const picker = await screen.findByRole('dialog', { name: '选择 ClashMeta 配置' })
+    expect(within(picker).queryByRole('button', { name: /^仅导出节点/ })).toBeNull()
 
     fireEvent.click(within(picker).getByRole('button', { name: '预览 主力分流' }))
     await waitFor(() =>
@@ -216,13 +217,6 @@ describe('editing a selected user subscription', () => {
     fireEvent.click(within(picker).getByRole('button', { name: /^主力分流/ }))
     await waitFor(() =>
       expect(copyToClipboard).toHaveBeenLastCalledWith('https://panel.example/sub/user-2?target=clash&config=5'),
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: '复制 ClashMeta 订阅链接' }))
-    const picker2 = await screen.findByRole('dialog', { name: '选择 ClashMeta 配置' })
-    fireEvent.click(within(picker2).getByRole('button', { name: /^仅导出节点/ }))
-    await waitFor(() =>
-      expect(copyToClipboard).toHaveBeenLastCalledWith('https://panel.example/sub/user-2?target=clash'),
     )
   })
 
