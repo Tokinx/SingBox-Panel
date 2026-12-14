@@ -16,6 +16,7 @@ export function UserAccountDialog({ user, onClose, onSaved }: {
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
   const lock = useRef(false)
+  const canEditPassword = user?.role === 'admin'
   useEffect(() => {
     form.resetFields()
     if (user) form.setFieldsValue({ email: user.email })
@@ -26,7 +27,10 @@ export function UserAccountDialog({ user, onClose, onSaved }: {
     setSaving(true)
     try {
       const values = await form.validateFields()
-      const body = { email: values.email, password: values.password || undefined }
+      const body: { email: string; password?: string } = { email: values.email }
+      if (canEditPassword && values.password) {
+        body.password = values.password
+      }
       const saved = user ? await updateUser(user.id, body) : await createUser(body)
       message.success('已保存用户')
       onSaved(saved)
@@ -41,9 +45,11 @@ export function UserAccountDialog({ user, onClose, onSaved }: {
       <Form.Item name="email" label="用户名" rules={[{ required: true }]}>
         <Input placeholder="alice" maxLength={191} autoComplete="off" />
       </Form.Item>
-      <Form.Item name="password" label={user ? '新密码' : '密码'} rules={user ? [{ max: 72 }] : [{ required: true, message: '请输入密码' }, { max: 72 }]}>
-        <Input.Password placeholder={user ? '不修改' : undefined} autoComplete="new-password" />
-      </Form.Item>
+      {canEditPassword && (
+        <Form.Item name="password" label="新密码" rules={[{ max: 72 }]}>
+          <Input.Password placeholder="不修改" autoComplete="new-password" />
+        </Form.Item>
+      )}
     </Form>
   </Modal>
 }

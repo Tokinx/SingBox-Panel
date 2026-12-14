@@ -36,15 +36,23 @@ func tooMany(c *gin.Context, wait time.Duration) {
 	})
 }
 
+// rejectLoginAttempt records the failure and answers 401/403, or 429 once the
+// caller or account has been guessed at too often.
+func (a *App) rejectLoginAttempt(c *gin.Context, ipKey, pairKey, acctKey string, status int, msg string) {
+	if a.login != nil {
+		a.login.fail(ipKey, pairKey, acctKey)
+		if wait := a.login.retryAfter(acctKey, pairKey); wait > 0 {
+			tooMany(c, wait)
+			return
+		}
+	}
+	c.JSON(status, gin.H{"error": msg})
+}
+
 // loginFailed records the failure and answers 401, or 429 once the account has
 // been guessed at too often.
 func (a *App) loginFailed(c *gin.Context, ipKey, pairKey, acctKey string) {
-	a.login.fail(ipKey, pairKey, acctKey)
-	if wait := a.login.retryAfter(acctKey, pairKey); wait > 0 {
-		tooMany(c, wait)
-		return
-	}
-	c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
+	a.rejectLoginAttempt(c, ipKey, pairKey, acctKey, http.StatusUnauthorized, "用户名或密码错误")
 }
 
 func (a *App) handleLogin(c *gin.Context) {
@@ -78,9 +86,11 @@ func (a *App) handleLogin(c *gin.Context) {
 	accountKey := hex.EncodeToString(accountSum[:])
 	pairKey := "ip:" + ip + "|acct:" + accountKey
 	acctKey := "acct:" + accountKey
-	if wait := a.login.retryAfterHard(ipKey, ipHardFails); wait > 0 {
-		tooMany(c, wait)
-		return
+	if a.login != nil {
+		if wait := a.login.retryAfterHard(ipKey, ipHardFails); wait > 0 {
+			tooMany(c, wait)
+			return
+		}
 	}
 
 	// Case-insensitive username match (the stored name preserves its case).
@@ -92,12 +102,22 @@ func (a *App) handleLogin(c *gin.Context) {
 		a.loginFailed(c, ipKey, pairKey, acctKey)
 		return
 	}
+	if u.Role != model.RoleAdmin {
+		// Spend the same time as a real bcrypt compare and apply login
+		// throttling so non-admin usernames cannot be enumerated by timing or
+		// probed without rate limits.
+		checkPassword(dummyHash, req.Password)
+		a.rejectLoginAttempt(c, ipKey, pairKey, acctKey, http.StatusForbidden, "该账号仅用于订阅分发，不支持登录面板")
+		return
+	}
 	if !checkPassword(u.Password, req.Password) {
 		a.loginFailed(c, ipKey, pairKey, acctKey)
 		return
 	}
 	// Correct password: always accepted, even while the account key is throttled.
-	a.login.succeed(ipKey, pairKey, acctKey)
+	if a.login != nil {
+		a.login.succeed(ipKey, pairKey, acctKey)
+	}
 	// Disabled or expired accounts must not get a session either. The panel UI
 	// refuses to disable an admin, so an admin landing here was disabled out of
 	// band (DB edit) — answer 403 with a clear reason instead of issuing a token

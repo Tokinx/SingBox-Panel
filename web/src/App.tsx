@@ -7,7 +7,7 @@ import { ToastHost } from './ui/feedback'
 import { RouteErrorBoundary } from './components/RouteErrorBoundary'
 
 // Each screen is loaded only when its route is visited. This keeps the login
-// and user pages from downloading the much larger admin forms up front.
+// screen from downloading the much larger admin forms up front.
 const AppLayout = lazy(() => import('./components/Layout'))
 const Login = lazy(() => import('./features/auth/Login'))
 const Servers = lazy(() => import('./features/admin/servers/Servers'))
@@ -17,7 +17,6 @@ const RuleSets = lazy(() => import('./features/admin/servers/RuleSets'))
 const Users = lazy(() => import('./features/admin/users/UsersPage'))
 const UserDetail = lazy(() => import('./features/admin/users/UserDetail'))
 const Settings = lazy(() => import('./features/admin/settings/Settings'))
-const Dashboard = lazy(() => import('./features/user/Dashboard'))
 
 function ServerSectionRedirect({ section }: { section?: string }) {
   const { search } = useLocation()
@@ -28,24 +27,9 @@ function ServerSectionRedirect({ section }: { section?: string }) {
 
 function Protected({ children }: { children: JSX.Element }) {
   const token = useAuth((s) => s.token)
-  if (!token) return <Navigate to="/login" replace />
+  const user = useAuth((s) => s.user)
+  if (!token || user?.role !== 'admin') return <Navigate to="/login" replace />
   return children
-}
-
-function AdminGuard({ children }: { children: JSX.Element }) {
-  const user = useAuth((s) => s.user)
-  if (user?.role !== 'admin') return <Navigate to="/dashboard" replace />
-  return children
-}
-
-function Home() {
-  const user = useAuth((s) => s.user)
-  return <Navigate to={user?.role === 'admin' ? '/admin/servers' : '/dashboard'} replace />
-}
-
-function DashboardRoute() {
-  const user = useAuth((s) => s.user)
-  return user?.role === 'admin' ? <Navigate to={`/admin/users/${user.id}`} replace /> : <Dashboard />
 }
 
 // Spinner renders an Apple-style 12-spoke throbber (pure CSS, no icon font).
@@ -90,18 +74,18 @@ export default function App() {
             </Protected>
           }
         >
-          <Route path="/" element={<Home />} />
-          <Route path="/dashboard" element={<DashboardRoute />} />
+          <Route path="/" element={<Navigate to="/admin/servers" replace />} />
+          <Route path="/dashboard" element={<Navigate to="/admin/servers" replace />} />
           <Route path="/admin/overview" element={<Navigate to="/admin/servers" replace />} />
-          <Route path="/admin/servers" element={<AdminGuard><Servers /></AdminGuard>} />
-          <Route path="/admin/servers/:id/:section?" element={<AdminGuard><ServerDetail /></AdminGuard>} />
-          <Route path="/admin/rulesets" element={<AdminGuard><RuleSets /></AdminGuard>} />
-          <Route path="/admin/traffic" element={<AdminGuard><ServerSectionRedirect /></AdminGuard>} />
-          <Route path="/admin/users" element={<AdminGuard><Users /></AdminGuard>} />
-          <Route path="/admin/users/:id" element={<AdminGuard><UserDetail /></AdminGuard>} />
-          <Route path="/admin/logs" element={<AdminGuard><ServerSectionRedirect section="logs" /></AdminGuard>} />
-          <Route path="/admin/external-nodes" element={<AdminGuard><ExternalNodes /></AdminGuard>} />
-          <Route path="/admin/settings" element={<AdminGuard><Settings /></AdminGuard>} />
+          <Route path="/admin/servers" element={<Servers />} />
+          <Route path="/admin/servers/:id/:section?" element={<ServerDetail />} />
+          <Route path="/admin/rulesets" element={<RuleSets />} />
+          <Route path="/admin/traffic" element={<ServerSectionRedirect />} />
+          <Route path="/admin/users" element={<Users />} />
+          <Route path="/admin/users/:id" element={<UserDetail />} />
+          <Route path="/admin/logs" element={<ServerSectionRedirect section="logs" />} />
+          <Route path="/admin/external-nodes" element={<ExternalNodes />} />
+          <Route path="/admin/settings" element={<Settings />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

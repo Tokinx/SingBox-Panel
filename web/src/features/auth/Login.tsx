@@ -16,7 +16,7 @@ export default function Login() {
     try {
       const { token, user } = await login(v.username, v.password)
       setAuth(token, user)
-      nav(user.role === 'admin' ? '/admin/overview' : '/dashboard')
+      nav('/admin/servers')
     } catch (e) {
       message.error(errMsg(e))
     } finally {

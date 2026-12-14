@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../../App'
-import { getMe, getSubscriptionSync, getUser, getUserAccess, getUserNodes, listUsers, listServers, listCustomNodes, resetSub, updateUserAccess, updateUser } from '../../../api'
+import { createUser, getMe, getOverview, getServersMeta, getSubscriptionSync, getUser, getUserAccess, listUsers, listServers, listCustomNodes, resetSub, updateUserAccess, updateUser } from '../../../api'
 import type { CustomNode, UserAccess } from '../../../api'
 import { TooltipProvider } from '../../../components/ui/tooltip'
 import { ThemePreferenceProvider } from '../../../themePreference'
@@ -13,7 +13,8 @@ import { copyToClipboard } from '../../../util'
 const NativeRequest = globalThis.Request
 vi.mock('../../../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../api')>(),
-  listUsers: vi.fn(), listServers: vi.fn(), listCustomNodes: vi.fn(), getMe: vi.fn(), getUserNodes: vi.fn(),
+  listUsers: vi.fn(), listServers: vi.fn(), listCustomNodes: vi.fn(), getMe: vi.fn(),
+  getServersMeta: vi.fn(), getOverview: vi.fn(), createUser: vi.fn(),
   getUser: vi.fn(), getUserAccess: vi.fn(), resetSub: vi.fn(), updateUserAccess: vi.fn(), updateUser: vi.fn(), getSubscriptionSync: vi.fn(),
 }))
 vi.mock('../../../util', async (importOriginal) => ({ ...await importOriginal<typeof import('../../../util')>(), copyToClipboard: vi.fn() }))
@@ -60,9 +61,11 @@ beforeEach(() => {
   useAuth.setState({ token: 'test-token', user: admin })
   vi.mocked(listUsers).mockResolvedValue([admin, alice])
   vi.mocked(listServers).mockResolvedValue([server])
+  vi.mocked(getServersMeta).mockResolvedValue({ servers: [server], latest_agent_version: '1.0.0' })
+  vi.mocked(getOverview).mockResolvedValue({ servers_total: 1, servers_online: 1, users_total: 2, users_enabled: 2, users_expiring: 0, inbounds_total: 2, outbounds_total: 0, rules_total: 0, cpu_percent: 0, mem_used: 0, mem_total: 0, mem_percent: 0, uptime_seconds: 0 })
   vi.mocked(listCustomNodes).mockResolvedValue([external])
   vi.mocked(getMe).mockResolvedValue({ user: admin, subscription_url: 'https://panel.example/sub/test' })
-  vi.mocked(getUserNodes).mockResolvedValue([])
+  vi.mocked(createUser).mockImplementation(async (body) => ({ ...alice, id: 3, email: body.email ?? 'new-user' }))
   vi.mocked(resetSub).mockResolvedValue({ subscription_url: 'https://panel.example/sub/reset', sync: { apply_state: 'pending', pending_servers: 1, failed_servers: 0 } })
   vi.mocked(getSubscriptionSync).mockResolvedValue({ apply_state: 'applied', pending_servers: 0, failed_servers: 0 })
   vi.mocked(getUser).mockImplementation(async (id) => ({ user: id === 1 ? admin : alice, subscription_url: `https://panel.example/sub/user-${id}` }))
@@ -94,13 +97,18 @@ describe('user detail navigation', () => {
     expect(screen.getByTestId('location').textContent).toBe('/admin/users')
   })
 
-  it.each(['/dashboard', '/admin/users?tab=subscription'])('redirects the old %s entry to the admin detail', async (path) => {
-    mount(path)
+  it('redirects the old /admin/users?tab=subscription entry to the admin detail', async () => {
+    mount('/admin/users?tab=subscription')
     await screen.findByRole('button', { name: '复制 Surge 订阅链接' })
     expect(screen.getByTestId('location').textContent).toBe('/admin/users/1')
     expect(listUsers).not.toHaveBeenCalled()
     expect(screen.queryByRole('tab', { name: '我的订阅' })).toBeNull()
     expect(screen.getByRole('button', { name: '重置链接' })).toBeTruthy()
+  })
+
+  it.each(['/', '/dashboard'])('routes %s to /admin/servers for administrators', async (path) => {
+    mount(path)
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/admin/servers'))
   })
 
   it('keeps a way back and a retry when the selected user cannot be loaded', async () => {
@@ -113,15 +121,11 @@ describe('user detail navigation', () => {
     await screen.findByRole('button', { name: '新增用户' })
   })
 
-  it.each(['/dashboard', '/admin/users/1'])('keeps ordinary users on their own dashboard from %s', async (path) => {
+  it.each(['/', '/dashboard', '/admin/users/1'])('redirects non-admin sessions on %s to /login', async (path) => {
     const user = { ...admin, role: 'user' as const }
     useAuth.setState({ user })
-    vi.mocked(getMe).mockResolvedValue({ user, subscription_url: 'https://panel.example/sub/test' })
     mount(path)
-    await screen.findByRole('heading', { name: '订阅链接' })
-    expect(screen.queryByRole('tab', { name: '用户管理' })).toBeNull()
-    expect(screen.queryByRole('navigation', { name: '主导航' })).toBeNull()
-    expect(screen.getByTestId('location').textContent).toBe('/dashboard')
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/login'))
     expect(listUsers).not.toHaveBeenCalled()
     expect(getUser).not.toHaveBeenCalled()
     expect(getUserAccess).not.toHaveBeenCalled()
@@ -402,15 +406,42 @@ describe('editing a selected user subscription', () => {
     expect(updateUserAccess).not.toHaveBeenCalled()
   })
 
-  it('edits the selected account without replacing the administrator or clearing access', async () => {
+  it('creates a new subscriber without a password field', async () => {
+    mount('/admin/users')
+    fireEvent.click(await screen.findByRole('button', { name: '新增用户' }))
+    const dialog = await screen.findByRole('dialog', { name: '新增用户' })
+    expect(within(dialog).queryByLabelText(/密码/)).toBeNull()
+    expect(dialog.querySelector('input[type="password"]')).toBeNull()
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /用户名/ }), { target: { value: 'bob' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }))
+    await waitFor(() => expect(createUser).toHaveBeenCalledWith({ email: 'bob' }))
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/admin/users/3'))
+  })
+
+  it('edits the selected non-admin subscriber without a password field or clearing access', async () => {
     mount('/admin/users/2')
     fireEvent.click(await screen.findByRole('button', { name: '编辑用户' }))
-    fireEvent.change(screen.getByRole('textbox', { name: /用户名/ }), { target: { value: 'alice-renamed' } })
-    fireEvent.click(screen.getByRole('button', { name: '确定' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑用户' })
+    expect(within(dialog).queryByLabelText(/密码/)).toBeNull()
+    expect(dialog.querySelector('input[type="password"]')).toBeNull()
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /用户名/ }), { target: { value: 'alice-renamed' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }))
     await screen.findByRole('heading', { name: 'alice-renamed', level: 1 })
-    expect(updateUser).toHaveBeenCalledWith(2, { email: 'alice-renamed', password: undefined })
+    expect(updateUser).toHaveBeenCalledWith(2, { email: 'alice-renamed' })
     expect(useAuth.getState().user).toEqual(admin)
     expect(updateUserAccess).not.toHaveBeenCalled()
+  })
+
+  it('shows the password field only when editing an admin account', async () => {
+    vi.mocked(updateUser).mockImplementationOnce(async (id, body) => ({ ...admin, email: body.email ?? admin.email, id }))
+    mount('/admin/users/1')
+    fireEvent.click(await screen.findByRole('button', { name: '编辑用户' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑用户' })
+    const pwInput = dialog.querySelector('input[type="password"]') as HTMLInputElement
+    expect(pwInput).not.toBeNull()
+    fireEvent.change(pwInput, { target: { value: 'new-admin-pass' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '确定' }))
+    await waitFor(() => expect(updateUser).toHaveBeenCalledWith(1, { email: 'admin', password: 'new-admin-pass' }))
   })
 
   it('assigns inbound-targeting forwarded nodes under the relay server and displays relay servers in the user table', async () => {

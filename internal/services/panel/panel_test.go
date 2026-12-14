@@ -142,11 +142,11 @@ func TestImportSyncPreservesInboundGrantsByTag(t *testing.T) {
 	if len(user.InboundIDs) != 1 || user.InboundIDs[0] != keep.ID {
 		t.Fatalf("user grant changed: %v", user.InboundIDs)
 	}
-	nodes, err := app.userNodeDetails(&user)
+	nodes, err := app.gatherNodesWithError(&user)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(nodes) != 1 || nodes[0].Name != "node" {
+	if len(nodes) != 1 || nodes[0].name != "node" {
 		t.Fatalf("authorized nodes after sync = %+v", nodes)
 	}
 }
@@ -424,7 +424,7 @@ func TestJWTIsRevokedByTokenVersion(t *testing.T) {
 func TestLogoutRevokesCurrentToken(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := testDB(t)
-	user := model.User{Email: "logout-user", Password: "hash", Role: model.RoleUser, Enabled: true, SubToken: "logout-sub"}
+	user := model.User{Email: "logout-admin", Password: "hash", Role: model.RoleAdmin, Enabled: true, SubToken: "logout-sub"}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestPasswordChangeReturnsAReplacementToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := model.User{Email: "user", Password: hash, Role: model.RoleUser, Enabled: true, SubToken: "sub"}
+	u := model.User{Email: "admin", Password: hash, Role: model.RoleAdmin, Enabled: true, SubToken: "sub"}
 	if err := db.Create(&u).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1283,7 +1283,7 @@ func TestPasswordChangeThrottlesWrongCurrentPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := model.User{Email: "user", Password: hash, Role: model.RoleUser, Enabled: true, SubToken: "sub"}
+	u := model.User{Email: "admin", Password: hash, Role: model.RoleAdmin, Enabled: true, SubToken: "sub"}
 	if err := db.Create(&u).Error; err != nil {
 		t.Fatal(err)
 	}

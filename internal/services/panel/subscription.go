@@ -1451,38 +1451,6 @@ func sniOf(st singbox.InboundSettings, server string) string {
 	return server
 }
 
-// NodeDetail is a per-user node with its share link and human-readable params.
-type NodeDetail struct {
-	Name   string            `json:"name"`
-	Type   string            `json:"type"`
-	Server string            `json:"server"`
-	Port   int               `json:"port"`
-	Region string            `json:"region"` // ISO-ish code (US/HK/JP…) for the dashboard map
-	Link   string            `json:"link"`
-	Params map[string]string `json:"params"`
-}
-
-func (a *App) userNodeDetails(user *model.User) ([]NodeDetail, error) {
-	nodes, err := a.gatherNodesWithError(user)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]NodeDetail, 0, len(nodes))
-	for _, n := range nodes {
-		link, _ := singbox.BuildShareLink(n.clientNode())
-		out = append(out, NodeDetail{
-			Name:   n.name,
-			Type:   n.typ,
-			Server: n.server,
-			Port:   n.port,
-			Region: n.region,
-			Link:   link,
-			Params: nodeParams(n),
-		})
-	}
-	return out, nil
-}
-
 func nodeParams(n node) map[string]string {
 	st := n.settings
 	u := n.getUserIdentity()

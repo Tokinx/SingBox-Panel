@@ -100,7 +100,7 @@ export default function AppLayout() {
   const admin = user?.role === 'admin'
   const navigate = useNavigate()
   const selectedServerId = admin ? serverIdFromLocation(pathname) : null
-  const home = admin ? '/admin/servers' : '/dashboard'
+  const home = admin ? '/admin/servers' : '/login'
   const pageKey = pathname.split('/').slice(0, 4).join('/')
   useEffect(() => { window.scrollTo(0, 0) }, [pageKey])
 

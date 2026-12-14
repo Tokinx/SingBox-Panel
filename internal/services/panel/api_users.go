@@ -897,10 +897,6 @@ func (a *App) createUser(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errUsernameReserved.Error()})
 		return
 	}
-	if err := validateNewPassword(req.Password); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
 	var cnt int64
 	if err := a.db.Model(&model.User{}).
 		Where("email_normalized = ? OR (email_normalized IS NULL AND LOWER(email) = ?)", normalizedEmail, normalizedEmail).
@@ -924,22 +920,16 @@ func (a *App) createUser(c *gin.Context) {
 		SubToken:        randHex(16),
 		ProxyToken:      randHex(32),
 	}
-	// Validate before hashing or writing so a stale node assignment cannot
-	// create a user with access data that does not exist.
+	// Validate before writing so a stale node assignment cannot create a
+	// subscriber with access data that does not exist.
 	if err := a.validateUserNodeIDs(u); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	hash, err := hashPassword(req.Password)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "hash error"})
 		return
 	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	u.Password = hash
 	u.Enabled = enabled
 	if err := a.db.Create(u).Error; err != nil {
 		if duplicateDatabaseError(err) {
@@ -1008,7 +998,7 @@ func (a *App) updateUser(c *gin.Context) {
 		u.EmailNormalized = &normalizedEmail
 		columns = append(columns, "Email", "EmailNormalized")
 	}
-	if req.Password != "" {
+	if u.Role == model.RoleAdmin && req.Password != "" {
 		if err := validateNewPassword(req.Password); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return

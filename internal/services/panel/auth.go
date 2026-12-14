@@ -113,6 +113,10 @@ func (a *Auth) Middleware() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session revoked"})
 			return
 		}
+		if u.Role != model.RoleAdmin {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
 		c.Set("uid", claims.UID)
 		c.Set("role", u.Role)
 		c.Set("username", u.Email)
@@ -129,7 +133,7 @@ func (a *Auth) sessionActive(ctx context.Context, claims *Claims) bool {
 	}
 	var user model.User
 	return a.db.WithContext(ctx).Select("id", "role", "token_version", "enabled", "expire_at").First(&user, claims.UID).Error == nil &&
-		userActive(&user) && user.Role == claims.Role && user.TokenVersion == claims.Ver
+		userActive(&user) && user.Role == model.RoleAdmin && user.Role == claims.Role && user.TokenVersion == claims.Ver
 }
 
 // AdminOnly rejects non-admin sessions.

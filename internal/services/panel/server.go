@@ -142,13 +142,12 @@ func (a *App) routes() *gin.Engine {
 	r.GET("/api/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
 	r.GET("/api/ready", a.handleReady)
 
-	// Authenticated user endpoints.
+	// Authenticated admin endpoints.
 	user := r.Group("/api")
 	user.Use(a.auth.Middleware())
 	{
 		user.POST("/auth/logout", a.handleLogout)
 		user.GET("/user/me", a.handleMe)
-		user.GET("/user/nodes", a.handleUserNodes)
 		user.GET("/user/subscription-sync", a.handleSubscriptionSync)
 		user.POST("/user/reset-sub", a.handleResetSub)
 		user.POST("/user/change-password", a.handleChangePassword)

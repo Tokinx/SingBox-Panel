@@ -87,13 +87,16 @@ func TestSubscriptionResetRotatesOnlyCurrentUserCredentialsAndPushesConfig(t *te
 	}
 	conn := hub.register(f.server.ID, "", nil)
 	defer conn.close()
+	if err := f.db.Model(&f.alice).Update("role", model.RoleAdmin).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.alice.Role = model.RoleAdmin
 	token, err := app.auth.Issue(&f.alice, sessionTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	router := gin.New()
 	router.POST("/api/user/reset-sub", app.auth.Middleware(), app.handleResetSub)
-	router.GET("/api/user/nodes", app.auth.Middleware(), app.handleUserNodes)
 	router.GET("/sub/:token", app.handleSubscription)
 	request := func(method, path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -172,10 +175,6 @@ func TestSubscriptionResetRotatesOnlyCurrentUserCredentialsAndPushesConfig(t *te
 	if got := request(http.MethodGet, "/sub/"+f.alice.SubToken+"?target=singbox"); got.Code != http.StatusOK ||
 		!strings.Contains(got.Body.String(), proxyIdentity(&f.alice, f.multi.ID).UUID) {
 		t.Fatalf("new subscription is missing rotated credentials: %d", got.Code)
-	}
-	if got := request(http.MethodGet, "/api/user/nodes"); got.Code != http.StatusOK ||
-		!strings.Contains(got.Body.String(), proxyIdentity(&f.alice, f.multi.ID).UUID) {
-		t.Fatalf("original login session cannot read refreshed node details: %d", got.Code)
 	}
 }
 
