@@ -156,7 +156,7 @@
 }
 
 .clash-rp-grid {
-  grid-template-columns: 44px minmax(110px, 1fr) 116px minmax(160px, 2fr) minmax(110px, 1fr) 64px 36px;
+  grid-template-columns: 42px minmax(92px, 1fr) 104px minmax(140px, 2fr) minmax(92px, 1fr) 58px 32px;
 }
 
 .clash-rule-grid {
@@ -379,7 +379,7 @@
   font-size: 13px;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 767px) {
   .clash-row-head {
     display: none;
   }
@@ -395,9 +395,7 @@
     gap: 8px;
     padding: 12px 16px;
   }
-}
 
-@media (max-width: 767px) {
   .clash-options-grid,
   .clash-switch-pair {
     grid-template-columns: minmax(0, 1fr);
