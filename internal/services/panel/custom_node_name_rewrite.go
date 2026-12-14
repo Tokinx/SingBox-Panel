@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/tokinx/singbox-panel/internal/domain/model"
+	"github.com/tokinx/singbox-panel/internal/domain/region"
 	"github.com/tokinx/singbox-panel/internal/domain/singbox"
 )
 
@@ -319,16 +320,15 @@ func isASCIIRegionCode(value string) bool {
 }
 
 func subscriptionRegionCode(term string) string {
-	aliases := map[string]string{
-		"香港": "hk", "hong kong": "hk", "台湾": "tw", "台灣": "tw", "taiwan": "tw",
-		"澳门": "mo", "澳門": "mo", "macau": "mo", "新加坡": "sg", "狮城": "sg", "獅城": "sg", "singapore": "sg",
-		"日本": "jp", "japan": "jp", "韩国": "kr", "韓國": "kr", "korea": "kr", "美国": "us", "美國": "us", "united states": "us",
-		"英国": "gb", "英國": "gb", "united kingdom": "gb", "德国": "de", "德國": "de", "germany": "de", "法国": "fr", "法國": "fr", "france": "fr",
-		"加拿大": "ca", "canada": "ca", "澳大利亚": "au", "澳大利亞": "au", "澳洲": "au", "australia": "au", "荷兰": "nl", "荷蘭": "nl", "netherlands": "nl",
-		"俄罗斯": "ru", "俄羅斯": "ru", "russia": "ru", "印度": "in", "india": "in", "泰国": "th", "泰國": "th", "thailand": "th",
-		"马来西亚": "my", "馬來西亞": "my", "malaysia": "my", "菲律宾": "ph", "菲律賓": "ph", "philippines": "ph",
+	if code := strings.ToLower(region.DetectCountryCode(term)); code != "" {
+		return code
 	}
-	return aliases[term]
+	switch strings.ToLower(strings.TrimSpace(term)) {
+	case "狮城", "獅城":
+		return "sg"
+	default:
+		return ""
+	}
 }
 
 func rewriteSubscriptionNodeName(sourceName string, rules []compiledNameRewriteRule) string {

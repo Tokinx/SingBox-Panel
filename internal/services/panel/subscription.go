@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/tokinx/singbox-panel/internal/domain/model"
+	"github.com/tokinx/singbox-panel/internal/domain/region"
 	"github.com/tokinx/singbox-panel/internal/domain/singbox"
 )
 
@@ -625,21 +626,10 @@ func splitSSPluginOptions(plugin string) (string, map[string]any) {
 	return name, opts
 }
 
-// regionFromName extracts a two-letter region code from the first flag emoji in
-// a node name (e.g. "HK AWS HKG" with a flag → "HK"). Flag emoji are two
-// Regional Indicator Symbols (U+1F1E6..U+1F1FF), each mapping to a letter A-Z.
-// Custom nodes have no server record, so their name's flag is the only region
-// hint available.
+// regionFromName extracts an uppercase two-letter region code from a node
+// name using the shared region detector (falling back to "" when unknown).
 func regionFromName(name string) string {
-	const base = 0x1F1E6
-	runes := []rune(name)
-	for i := 0; i+1 < len(runes); i++ {
-		a, b := runes[i], runes[i+1]
-		if a >= base && a <= base+25 && b >= base && b <= base+25 {
-			return string(rune('A'+(a-base))) + string(rune('A'+(b-base)))
-		}
-	}
-	return ""
+	return region.DetectCountryCode(name)
 }
 
 // nameServerNodes names the panel-managed nodes one server contributes to a
