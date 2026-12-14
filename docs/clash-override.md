@@ -13,10 +13,10 @@
 
 1. 收集用户已分配节点（面板节点、IPv6 节点、转发节点、外部节点），按用户个人排序与显示名处理
 2. 按配置选项执行节点处理：自动补国旗（`auto_flag`，基于 128 项国家/地区规则，台湾地区使用 `🇨🇳`）、IPv4 优先（`ipv4_prefer` 写入 `ip-version: ipv4-prefer`）
-3. 若开启「仅节点列表」（`node_list`）或请求参数携带 `nodes=1` / `raw=1` / `target=clash-nodes`：直接输出仅含 `proxies:` 的 YAML 并跳过模板、规则与覆写
+3. 若未指定 `?config=<id>`（以及兼容参数 `profile`/`template`），或开启「仅节点列表」（`node_list`），或请求参数携带 `nodes=1` / `raw=1` / `target=clash-nodes`：直接输出仅含 `proxies:` 的 YAML 并跳过模板、规则与覆写
 4. 根据 128 国/地区识别结果生成国家分组（关闭、`select` 手动选择或 `url-test` 自动测速）
-5. 加载选定模板（内置 `meta-default` 或自定义模板），注入 `proxies`，展开 `proxy-groups` 中的占位符，并追加国家分组
-6. 将结构化 **Rule Providers** 与 **自定义规则** 编译为内部覆写并合入（`RULE-SET` 与自定义规则自动保持 `MATCH` 规则位于末尾）
+5. 加载该配置保存的模板 YAML（为空时回退内置默认模板），注入 `proxies`，展开 `proxy-groups` 中的占位符，并追加国家分组
+6. 按当前排序将结构化 **Rule Providers** 与 **自定义规则** 编译为内部覆写并合入（`RULE-SET` 与自定义规则自动保持 `MATCH` 规则位于末尾）
 7. 执行用户 **YAML 覆写**的基础语法
 8. 按顺序执行 YAML 覆写中的 `$patches`
 9. 对最终 `proxy-groups` 再执行一次占位符展开（使 `$patches` 新增或修改的策略组也能展开 `<all>` / `<countries>` / `<xx>`）
