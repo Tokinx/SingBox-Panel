@@ -62,7 +62,7 @@ func validateCustomNode(req *customNodeReq) (parsedName string, err error) {
 		if perr != nil {
 			return "", errors.New("链接解析失败: " + perr.Error())
 		}
-		if err := cn.Settings.ValidateClientOutbound(cn.Type); err != nil {
+		if err := cn.Settings.ValidateExternalClient(cn.Type); err != nil {
 			return "", errors.New("链接参数无效: " + err.Error())
 		}
 		return cn.Name, nil
@@ -111,29 +111,51 @@ func validateCustomNode(req *customNodeReq) (parsedName string, err error) {
 		}
 		version := 5 // A missing version is the historical Snell v5 node shape.
 		if versionJSON, ok := raw["version"]; ok {
-			if err := json.Unmarshal(versionJSON, &version); err != nil || (version != 4 && version != 5 && version != 6) {
-				return "", errors.New("snell 出站版本必须是 4、5 或 6")
+			if err := json.Unmarshal(versionJSON, &version); err != nil || version < 1 || version > 6 {
+				return "", errors.New("snell 版本必须是 1 至 6")
 			}
 		}
-		// Snell v5 is a valid server/node version but sing-box represents its
-		// client wire mode as outbound version 4. Validate both through the
-		// official outbound schema so fields cannot be combined across versions.
-		outboundVersion := singbox.SnellOutboundVersion(version)
 		obfsMode := stringParam("obfs_mode")
 		if obfsMode == "" {
 			obfsMode = stringParam("obfs")
 		}
+		obfsHost := stringParam("obfs_host")
+		if obfsHost == "" {
+			obfsHost = stringParam("obfs-host")
+		}
 		settings := singbox.InboundSettings{
-			SnellVersion: outboundVersion,
+			SnellVersion: version,
 			SnellPSK:     stringParam("psk"),
 			// Snell is fixed to one PSK in this panel; ignore legacy userkey.
 			SnellNetwork:  strings.ToLower(strings.TrimSpace(stringParam("network"))),
 			SnellObfsMode: obfsMode,
-			SnellObfsHost: stringParam("obfs_host"),
+			SnellObfsHost: obfsHost,
 			SnellMode:     stringParam("mode"),
 		}
-		if err := settings.ValidateClientOutbound("snell"); err != nil {
+		if err := settings.ValidateExternalClient("snell"); err != nil {
 			return "", errors.New("Snell 参数无效: " + err.Error())
+		}
+	case "ssh":
+		if err := need("username", "password"); err != nil {
+			return "", err
+		}
+	case "wireguard":
+		firstPresent := func(keys ...string) string {
+			for _, k := range keys {
+				if v := strings.TrimSpace(stringParam(k)); v != "" {
+					return v
+				}
+			}
+			return ""
+		}
+		if firstPresent("private_key", "private-key") == "" {
+			return "", errors.New("请填写必填参数: private_key")
+		}
+		if firstPresent("public_key", "public-key") == "" {
+			return "", errors.New("请填写必填参数: public_key")
+		}
+		if firstPresent("ip", "ipv4") == "" {
+			return "", errors.New("请填写必填参数: ip")
 		}
 	case "http", "socks", "mixed":
 		// External proxy credentials are optional and must be preserved as supplied.
@@ -165,7 +187,7 @@ func validateCustomNode(req *customNodeReq) (parsedName string, err error) {
 		if !ok {
 			return "", errors.New("节点参数无法解析")
 		}
-		if err := n.settings.ValidateClientOutbound(n.typ); err != nil {
+		if err := n.settings.ValidateExternalClient(n.typ); err != nil {
 			return "", errors.New("节点参数无效: " + err.Error())
 		}
 	}

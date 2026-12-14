@@ -12,10 +12,8 @@ import (
 )
 
 // ParseShareLink parses a standard share URI (vless://, vmess://, ss://,
-// trojan://, hysteria2://, hysteria://, tuic://, anytls://, socks5://, http://, https://) into a
-// ClientNode. It is the inverse of BuildShareLink and lets the panel adopt a
-// hand-shared external node (e.g. a friend's server the admin does not control)
-// into a subscription without touching the managed sing-box configuration.
+// trojan://, hysteria2://, hysteria://, tuic://, anytls://, socks5://, http://,
+// https://, ssh://, snell://, wireguard://, wg://) into a ClientNode.
 func ParseShareLink(uri string) (ClientNode, error) {
 	uri = strings.TrimSpace(uri)
 	lower := strings.ToLower(uri)
@@ -40,6 +38,12 @@ func ParseShareLink(uri string) (ClientNode, error) {
 		return parseHTTP(uri)
 	case strings.HasPrefix(lower, "socks5://"), strings.HasPrefix(lower, "socks://"):
 		return parseSocks(uri)
+	case strings.HasPrefix(lower, "ssh://"):
+		return parseSSH(uri)
+	case strings.HasPrefix(lower, "snell://"):
+		return parseSnell(uri)
+	case strings.HasPrefix(lower, "wireguard://"), strings.HasPrefix(lower, "wg://"):
+		return parseWireGuard(uri)
 	default:
 		return ClientNode{}, fmt.Errorf("unsupported link scheme")
 	}
@@ -66,6 +70,29 @@ func shareHostPort(u *url.URL) (string, int, error) {
 // shareName extracts the URL fragment as the node display name.
 func shareName(u *url.URL) string {
 	return strings.TrimSpace(u.Fragment)
+}
+
+func shareRequiredHostPort(u *url.URL) (string, int, error) {
+	host := u.Hostname()
+	if host == "" {
+		return "", 0, fmt.Errorf("missing host")
+	}
+	p := u.Port()
+	if p == "" {
+		return "", 0, fmt.Errorf("missing port")
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n <= 0 || n > 65535 {
+		return "", 0, fmt.Errorf("invalid port %q", p)
+	}
+	return host, n, nil
+}
+
+func shareNameOrHostPort(u *url.URL, host string, port int) string {
+	if name := shareName(u); name != "" {
+		return name
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func splitList(value string) []string {
@@ -591,6 +618,239 @@ func parseSocks(uri string) (ClientNode, error) {
 			cn.Settings.Password = pw
 		}
 	}
+	return cn, nil
+}
+
+func parseSSH(uri string) (ClientNode, error) {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return ClientNode{}, fmt.Errorf("invalid ssh link: %w", err)
+	}
+	host, port, err := shareRequiredHostPort(u)
+	if err != nil {
+		return ClientNode{}, err
+	}
+	var username, password string
+	var hasPassword bool
+	if u.User != nil {
+		username = u.User.Username()
+		password, hasPassword = u.User.Password()
+	}
+	if username == "" || !hasPassword || password == "" {
+		return ClientNode{}, fmt.Errorf("SSH 节点暂只支持密码认证")
+	}
+	cn := ClientNode{
+		Name:       shareNameOrHostPort(u, host, port),
+		Server:     host,
+		ServerPort: port,
+		Type:       "ssh",
+	}
+	cn.Settings.Username = username
+	cn.Settings.Password = password
+	return cn, nil
+}
+
+func parseSnell(uri string) (ClientNode, error) {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return ClientNode{}, fmt.Errorf("invalid snell link: %w", err)
+	}
+	host, port, err := shareRequiredHostPort(u)
+	if err != nil {
+		return ClientNode{}, err
+	}
+	psk := ""
+	if u.User != nil {
+		psk = u.User.Username()
+	}
+	if psk == "" {
+		return ClientNode{}, fmt.Errorf("Snell psk 缺失")
+	}
+	q := u.Query()
+	version := 1
+	if q.Has("version") {
+		n, err := strconv.Atoi(strings.TrimSpace(q.Get("version")))
+		if err != nil || n < 1 || n > 5 {
+			return ClientNode{}, fmt.Errorf("Snell version 无效")
+		}
+		version = n
+	}
+	obfsMode := strings.TrimSpace(q.Get("obfs"))
+	if obfsMode != "" && obfsMode != "http" && obfsMode != "tls" && obfsMode != "shadow-tls" {
+		return ClientNode{}, fmt.Errorf("Snell obfs 无效")
+	}
+	obfsHost := strings.TrimSpace(q.Get("obfs-host"))
+	if obfsHost != "" && obfsMode == "" {
+		return ClientNode{}, fmt.Errorf("Snell obfs-host 需要 obfs")
+	}
+	cn := ClientNode{
+		Name:       shareNameOrHostPort(u, host, port),
+		Server:     host,
+		ServerPort: port,
+		Type:       "snell",
+	}
+	cn.Settings.SnellPSK = psk
+	cn.Settings.SnellVersion = version
+	cn.Settings.SnellObfsMode = obfsMode
+	cn.Settings.SnellObfsHost = obfsHost
+	return cn, nil
+}
+
+func normalizeBase64QueryValue(value string) string {
+	if value == "" {
+		return ""
+	}
+	return strings.ReplaceAll(strings.TrimSpace(value), " ", "+")
+}
+
+func resolveWireGuardLocalAddress(q url.Values) (ip, ipv6 string) {
+	ip = strings.TrimSpace(firstQueryValue(q, "ip", "ipv4"))
+	ipv6 = strings.TrimSpace(firstQueryValue(q, "ipv6"))
+	combined := splitList(firstQueryValue(q, "address", "addresses", "local-address", "local_address"))
+	if ip == "" {
+		for _, item := range combined {
+			if !strings.Contains(item, ":") {
+				ip = item
+				break
+			}
+		}
+	}
+	if ipv6 == "" {
+		for _, item := range combined {
+			if strings.Contains(item, ":") {
+				ipv6 = item
+				break
+			}
+		}
+	}
+	return ip, ipv6
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseWireGuardReservedString(value string) ([]int, string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, "", nil
+	}
+	items := splitList(value)
+	if len(items) > 0 {
+		allDigits := true
+		for _, item := range items {
+			if !isASCIIDigits(item) {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			out := make([]int, len(items))
+			for i, item := range items {
+				n, err := strconv.Atoi(item)
+				if err != nil || n < 0 || n > 255 {
+					return nil, "", fmt.Errorf("WireGuard reserved 无效")
+				}
+				out[i] = n
+			}
+			return out, "", nil
+		}
+	}
+	return nil, value, nil
+}
+
+func parseWireGuard(uri string) (ClientNode, error) {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return ClientNode{}, fmt.Errorf("invalid wireguard link: %w", err)
+	}
+	host, port, err := shareRequiredHostPort(u)
+	if err != nil {
+		return ClientNode{}, err
+	}
+	q := u.Query()
+	privateKey := ""
+	if u.User != nil {
+		privateKey = strings.TrimSpace(u.User.Username())
+	}
+	if privateKey == "" {
+		privateKey = normalizeBase64QueryValue(firstQueryValue(q, "private-key", "private_key", "privatekey", "secret-key", "secretkey"))
+	}
+	if privateKey == "" {
+		return ClientNode{}, fmt.Errorf("WireGuard private-key 缺失")
+	}
+	publicKey := normalizeBase64QueryValue(firstQueryValue(q, "public-key", "public_key", "publickey", "peer-public-key", "peer_public_key"))
+	if publicKey == "" {
+		return ClientNode{}, fmt.Errorf("WireGuard public-key 缺失")
+	}
+	ip, ipv6 := resolveWireGuardLocalAddress(q)
+	if ip == "" {
+		return ClientNode{}, fmt.Errorf("WireGuard ip 缺失")
+	}
+	allowedIPs := splitList(firstQueryValue(q, "allowed-ips", "allowed_ips", "allowedips"))
+	if len(allowedIPs) == 0 {
+		allowedIPs = []string{"0.0.0.0/0"}
+	}
+	dns := splitList(firstQueryValue(q, "dns"))
+	preSharedKey := normalizeBase64QueryValue(firstQueryValue(q, "pre-shared-key", "pre_shared_key", "presharedkey"))
+	reservedBytes, reservedRaw, err := parseWireGuardReservedString(firstQueryValue(q, "reserved", "reserve"))
+	if err != nil {
+		return ClientNode{}, err
+	}
+	var persistentKeepalive *int
+	if v := strings.TrimSpace(firstQueryValue(q, "persistent-keepalive", "persistent_keepalive", "persistentKeepalive")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return ClientNode{}, fmt.Errorf("WireGuard persistent-keepalive 无效")
+		}
+		persistentKeepalive = &n
+	}
+	mtu := 0
+	if v := strings.TrimSpace(q.Get("mtu")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return ClientNode{}, fmt.Errorf("WireGuard mtu 无效")
+		}
+		mtu = n
+	}
+	var remoteDNSResolve *bool
+	if v := strings.TrimSpace(firstQueryValue(q, "remote-dns-resolve", "remote_dns_resolve", "remoteDnsResolve")); v != "" {
+		b := isTruthy(v)
+		remoteDNSResolve = &b
+	}
+	var udp *bool
+	if q.Has("udp") && strings.TrimSpace(q.Get("udp")) != "" {
+		b := isTruthy(q.Get("udp"))
+		udp = &b
+	}
+	cn := ClientNode{
+		Name:       shareNameOrHostPort(u, host, port),
+		Server:     host,
+		ServerPort: port,
+		Type:       "wireguard",
+		UDP:        udp,
+	}
+	cn.Settings.WGPrivateKey = privateKey
+	cn.Settings.WGPublicKey = publicKey
+	cn.Settings.WGPreSharedKey = preSharedKey
+	cn.Settings.WGIP = ip
+	cn.Settings.WGIPv6 = ipv6
+	cn.Settings.WGAllowedIPs = allowedIPs
+	cn.Settings.WGDNS = dns
+	cn.Settings.WGReservedBytes = reservedBytes
+	cn.Settings.WGReservedRaw = reservedRaw
+	cn.Settings.WGMTU = mtu
+	cn.Settings.WGPersistentKeepalive = persistentKeepalive
+	cn.Settings.WGDialerProxy = strings.TrimSpace(firstQueryValue(q, "dialer-proxy", "dialer_proxy", "dialerProxy"))
+	cn.Settings.WGRemoteDNSResolve = remoteDNSResolve
 	return cn, nil
 }
 

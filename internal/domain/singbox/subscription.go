@@ -18,6 +18,7 @@ type ClientNode struct {
 	Type       string
 	Settings   InboundSettings
 	User       ProxyUser
+	UDP        *bool // optional explicit UDP toggle from share links
 }
 
 func firstShortID(ids []string) string {
@@ -227,6 +228,22 @@ func BuildClientOutbound(n ClientNode) (json.RawMessage, error) {
 			base["tls"] = tls
 		}
 	case "snell":
+		if n.Settings.SnellVersion != 0 {
+			v := SnellOutboundVersion(n.Settings.SnellVersion)
+			if v != 4 && v != 6 {
+				return nil, fmt.Errorf("snell outbound: version %d is not supported by sing-box", n.Settings.SnellVersion)
+			}
+			if v == 4 && n.Settings.SnellObfsMode != "" && n.Settings.SnellObfsMode != "none" &&
+				n.Settings.SnellObfsMode != "http" && n.Settings.SnellObfsMode != "tls" {
+				return nil, fmt.Errorf("snell outbound: unsupported v4 obfs_mode %q", n.Settings.SnellObfsMode)
+			}
+			if v == 6 && n.Settings.SnellObfsMode != "" && n.Settings.SnellObfsMode != "none" {
+				return nil, fmt.Errorf("snell outbound: obfs_mode is only supported by version 4")
+			}
+		} else if n.Settings.SnellObfsMode != "" && n.Settings.SnellObfsMode != "none" &&
+			n.Settings.SnellObfsMode != "http" && n.Settings.SnellObfsMode != "tls" {
+			return nil, fmt.Errorf("snell outbound: unsupported obfs_mode %q", n.Settings.SnellObfsMode)
+		}
 		base["psk"] = SnellClientPSK(n.Settings, n.User.Password)
 		if n.Settings.SnellVersion > 0 {
 			base["version"] = SnellOutboundVersion(n.Settings.SnellVersion)
@@ -617,9 +634,91 @@ func BuildShareLink(n ClientNode) (string, error) {
 		return fmt.Sprintf("naive+https://%s@%s#%s",
 			url.UserPassword(n.User.Name, n.User.Password).String(), hostPort, name), nil
 
+	case "ssh":
+		username := n.User.Username
+		if username == "" {
+			username = n.Settings.Username
+		}
+		password := n.User.Password
+		if password == "" {
+			password = n.Settings.Password
+		}
+		if username == "" || password == "" {
+			return "", fmt.Errorf("ssh share link requires username and password")
+		}
+		return fmt.Sprintf("ssh://%s@%s#%s", url.UserPassword(username, password).String(), hostPort, name), nil
+
+	case "snell":
+		if n.Settings.SnellVersion == 6 {
+			return "", fmt.Errorf("snell v6 share link is not supported")
+		}
+		psk := SnellClientPSK(n.Settings, n.User.Password)
+		if psk == "" {
+			return "", fmt.Errorf("snell share link requires psk")
+		}
+		q := url.Values{}
+		if n.Settings.SnellVersion > 0 {
+			q.Set("version", strconv.Itoa(n.Settings.SnellVersion))
+		}
+		if n.Settings.SnellObfsMode != "" && n.Settings.SnellObfsMode != "none" {
+			q.Set("obfs", n.Settings.SnellObfsMode)
+			if n.Settings.SnellObfsHost != "" {
+				q.Set("obfs-host", n.Settings.SnellObfsHost)
+			}
+		}
+		if len(q) > 0 {
+			return fmt.Sprintf("snell://%s@%s?%s#%s", url.User(psk).String(), hostPort, q.Encode(), name), nil
+		}
+		return fmt.Sprintf("snell://%s@%s#%s", url.User(psk).String(), hostPort, name), nil
+
+	case "wireguard":
+		if n.Settings.WGPrivateKey == "" || n.Settings.WGPublicKey == "" || n.Settings.WGIP == "" {
+			return "", fmt.Errorf("wireguard share link requires private-key, public-key, and ip")
+		}
+		q := url.Values{}
+		q.Set("public-key", n.Settings.WGPublicKey)
+		q.Set("ip", n.Settings.WGIP)
+		if n.Settings.WGIPv6 != "" {
+			q.Set("ipv6", n.Settings.WGIPv6)
+		}
+		if n.Settings.WGPreSharedKey != "" {
+			q.Set("pre-shared-key", n.Settings.WGPreSharedKey)
+		}
+		if len(n.Settings.WGAllowedIPs) > 0 {
+			q.Set("allowed-ips", strings.Join(n.Settings.WGAllowedIPs, ","))
+		}
+		if len(n.Settings.WGDNS) > 0 {
+			q.Set("dns", strings.Join(n.Settings.WGDNS, ","))
+		}
+		if len(n.Settings.WGReservedBytes) > 0 {
+			parts := make([]string, len(n.Settings.WGReservedBytes))
+			for i, b := range n.Settings.WGReservedBytes {
+				parts[i] = strconv.Itoa(b)
+			}
+			q.Set("reserved", strings.Join(parts, ","))
+		} else if n.Settings.WGReservedRaw != "" {
+			q.Set("reserved", n.Settings.WGReservedRaw)
+		}
+		if n.Settings.WGMTU > 0 {
+			q.Set("mtu", strconv.Itoa(n.Settings.WGMTU))
+		}
+		if n.Settings.WGPersistentKeepalive != nil {
+			q.Set("persistent-keepalive", strconv.Itoa(*n.Settings.WGPersistentKeepalive))
+		}
+		if n.Settings.WGDialerProxy != "" {
+			q.Set("dialer-proxy", n.Settings.WGDialerProxy)
+		}
+		if n.Settings.WGRemoteDNSResolve != nil {
+			q.Set("remote-dns-resolve", strconv.FormatBool(*n.Settings.WGRemoteDNSResolve))
+		}
+		if n.UDP != nil {
+			q.Set("udp", strconv.FormatBool(*n.UDP))
+		}
+		return fmt.Sprintf("wireguard://%s@%s?%s#%s", url.User(n.Settings.WGPrivateKey).String(), hostPort, q.Encode(), name), nil
+
 	default:
-		// snell and shadowtls have no widely-supported share-link scheme; the
-		// panel shows their parameters instead of inventing a URI.
+		// shadowtls has no widely-supported share-link scheme; the
+		// panel shows its parameters instead of inventing a URI.
 		return "", fmt.Errorf("unsupported node type %q", n.Type)
 	}
 }

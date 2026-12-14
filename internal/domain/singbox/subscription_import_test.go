@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -529,5 +530,115 @@ func TestGetIntRejectsOverflowingNumericValues(t *testing.T) {
 	}
 	if got := getInt(map[string]any{"port": float64(443.9)}, "port"); got != 443 {
 		t.Fatalf("ordinary float conversion = %d, want 443", got)
+	}
+}
+
+func TestParseSubscriptionWireGuardSSHAndSnellLinks(t *testing.T) {
+	raw := strings.Join([]string{
+		"ssh://demo%2Buser:p%40ss@ssh.example.com:22#SSH-Node",
+		"ssh://only-user@ssh.example.com:22#Bad-SSH",
+		"snell://secret-psk@snell.example.com:44046?version=3&obfs=shadow-tls&obfs-host=cdn.example.com#Snell-v3",
+		"snell://secret-psk@snell.example.com:44046?version=6#Bad-Snell",
+		"wg://cHJpdmF0ZS1rZXk=@wg.example.com:51820?public-key=cHVibGljLWtleQ%3D%3D&ip=172.16.0.2%2F32&reserved=1,2,3&udp=false#WG-Node",
+	}, "\n")
+
+	result, err := ParseSubscription([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SourceType != "links" || len(result.Nodes) != 3 || len(result.Skipped) != 2 {
+		t.Fatalf("result = %+v", result)
+	}
+	byName := map[string]ImportedNode{}
+	for _, n := range result.Nodes {
+		byName[n.Name] = n
+	}
+	if ssh := byName["SSH-Node"]; ssh.Protocol != "ssh" || ssh.Params["username"] != "demo+user" || ssh.Params["password"] != "p@ss" {
+		t.Fatalf("ssh node = %+v", ssh)
+	}
+	if snell := byName["Snell-v3"]; snell.Protocol != "snell" || snell.Params["version"] != 3 || snell.Params["obfs_mode"] != "shadow-tls" || snell.Params["obfs_host"] != "cdn.example.com" {
+		t.Fatalf("snell node = %+v", snell)
+	}
+	if wg := byName["WG-Node"]; wg.Protocol != "wireguard" || wg.Params["ip"] != "172.16.0.2/32" || wg.Params["udp"] != false || !reflect.DeepEqual(wg.Params["reserved"], []int{1, 2, 3}) {
+		t.Fatalf("wireguard node = %+v", wg)
+	}
+}
+
+func TestParseSubscriptionClashYAMLWireGuardSSHAndSnellVersions(t *testing.T) {
+	raw := `
+proxies:
+  - name: WG Full
+    type: wireguard
+    server: wg.example.com
+    port: 51820
+    ip: 172.16.0.2/32
+    ipv6: 2606:4700:110:8765::2/128
+    private-key: priv-key
+    public-key: pub-key
+    pre-shared-key: psk-key
+    dns: [1.1.1.1, 8.8.8.8]
+    mtu: 1280
+    reserved: [1, 2, 3]
+    persistent-keepalive: 25
+    dialer-proxy: 前置节点
+    remote-dns-resolve: true
+    udp: false
+  - name: SSH Node
+    type: ssh
+    server: ssh.example.com
+    port: 22
+    username: alice
+    password: secret
+  - name: Snell v1
+    type: snell
+    server: snell1.example.com
+    port: 44046
+    psk: psk1
+    version: 1
+    obfs-opts:
+      mode: http
+      host: cdn.example.com
+  - name: Snell v3
+    type: snell
+    server: snell3.example.com
+    port: 44046
+    psk: psk3
+    version: 3
+    obfs-opts:
+      mode: shadow-tls
+      host: stls.example.com
+`
+	result, err := ParseSubscription([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SourceType != "clash-yaml" || len(result.Nodes) != 4 || len(result.Skipped) != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+	byName := map[string]ImportedNode{}
+	for _, n := range result.Nodes {
+		byName[n.Name] = n
+	}
+	wg := byName["WG Full"]
+	if wg.Protocol != "wireguard" || wg.Params["private_key"] != "priv-key" || wg.Params["public_key"] != "pub-key" ||
+		wg.Params["pre_shared_key"] != "psk-key" || wg.Params["ip"] != "172.16.0.2/32" ||
+		wg.Params["ipv6"] != "2606:4700:110:8765::2/128" || wg.Params["mtu"] != 1280 ||
+		wg.Params["persistent_keepalive"] != 25 || wg.Params["remote_dns_resolve"] != true ||
+		wg.Params["udp"] != false || !reflect.DeepEqual(wg.Params["reserved"], []int{1, 2, 3}) ||
+		!reflect.DeepEqual(wg.Params["allowed_ips"], []string{"0.0.0.0/0"}) {
+		t.Fatalf("wireguard params = %#v", wg.Params)
+	}
+	ssh := byName["SSH Node"]
+	if ssh.Protocol != "ssh" || ssh.Params["username"] != "alice" || ssh.Params["password"] != "secret" {
+		t.Fatalf("ssh params = %#v", ssh.Params)
+	}
+	if _, hasUDP := ssh.Params["udp"]; hasUDP {
+		t.Fatalf("ssh should not set udp param: %#v", ssh.Params)
+	}
+	if s1 := byName["Snell v1"]; s1.Params["version"] != 1 || s1.Params["obfs_mode"] != "http" || s1.Params["obfs_host"] != "cdn.example.com" {
+		t.Fatalf("snell v1 params = %#v", s1.Params)
+	}
+	if s3 := byName["Snell v3"]; s3.Params["version"] != 3 || s3.Params["obfs_mode"] != "shadow-tls" || s3.Params["obfs_host"] != "stls.example.com" {
+		t.Fatalf("snell v3 params = %#v", s3.Params)
 	}
 }

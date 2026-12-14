@@ -305,12 +305,27 @@ type InboundSettings struct {
 	HTTPPath    string              `json:"http_path,omitempty"`
 	HTTPHeaders map[string][]string `json:"http_headers,omitempty"`
 
-	Username string `json:"username,omitempty"` // socks5 / http username
+	Username string `json:"username,omitempty"` // socks5 / http / ssh username
 	UUID     string `json:"uuid,omitempty"`     // vless / vmess / tuic single-user id
-	Password string `json:"password,omitempty"` // trojan / hy2 / hysteria / naive / anytls / tuic / shadowtls / snell
+	Password string `json:"password,omitempty"` // trojan / hy2 / hysteria / naive / anytls / tuic / shadowtls / snell / ssh
 
 	// anytls
 	AnyTLSUDPOverStream bool `json:"anytls_udp_over_stream,omitempty"` // udp_over_stream=1 client option
+
+	// wireguard (client-only for Clash.Meta / Mihomo export)
+	WGPrivateKey          string   `json:"wg_private_key,omitempty"`
+	WGPublicKey           string   `json:"wg_public_key,omitempty"`
+	WGPreSharedKey        string   `json:"wg_pre_shared_key,omitempty"`
+	WGIP                  string   `json:"wg_ip,omitempty"`
+	WGIPv6                string   `json:"wg_ipv6,omitempty"`
+	WGAllowedIPs          []string `json:"wg_allowed_ips,omitempty"`
+	WGDNS                 []string `json:"wg_dns,omitempty"`
+	WGReservedBytes       []int    `json:"wg_reserved_bytes,omitempty"`
+	WGReservedRaw         string   `json:"wg_reserved_raw,omitempty"`
+	WGMTU                 int      `json:"wg_mtu,omitempty"`
+	WGPersistentKeepalive *int     `json:"wg_persistent_keepalive,omitempty"`
+	WGDialerProxy         string   `json:"wg_dialer_proxy,omitempty"`
+	WGRemoteDNSResolve    *bool    `json:"wg_remote_dns_resolve,omitempty"`
 
 	Transport TransportSettings `json:"transport,omitempty"`
 	TLS       TLSSettings       `json:"tls,omitempty"`
@@ -471,6 +486,10 @@ func JoinShadowsocksPluginFields(plugin, opts string) string {
 // outbound. Snell inbound versions are 5/6, but its outbound schema accepts
 // only 4/6; a Snell v5 server is dialed with outbound version 4.
 func (s InboundSettings) ValidateClientOutbound(typ string) error {
+	switch typ {
+	case "wireguard", "ssh":
+		return fmt.Errorf("%s: not supported as sing-box outbound", typ)
+	}
 	if typ != "snell" {
 		if err := s.validateProtocol(typ); err != nil {
 			return err
@@ -519,6 +538,86 @@ func (s InboundSettings) ValidateClientOutbound(typ string) error {
 		return fmt.Errorf("snell: unsupported v6 mode %q", s.SnellMode)
 	}
 	return nil
+}
+
+// ValidateExternalClient validates settings for an external client node (share
+// links, Clash YAML subscriptions, and custom nodes), allowing client-only
+// protocols (wireguard, ssh) and Snell client versions 1..6 while keeping
+// panel server and sing-box outbound validation strict.
+func (s InboundSettings) ValidateExternalClient(typ string) error {
+	switch typ {
+	case "wireguard":
+		if strings.TrimSpace(s.WGPrivateKey) == "" {
+			return fmt.Errorf("WireGuard private-key 缺失")
+		}
+		if strings.TrimSpace(s.WGPublicKey) == "" {
+			return fmt.Errorf("WireGuard public-key 缺失")
+		}
+		if strings.TrimSpace(s.WGIP) == "" {
+			return fmt.Errorf("WireGuard ip 缺失")
+		}
+		if s.WGMTU < 0 {
+			return fmt.Errorf("WireGuard mtu 无效")
+		}
+		if s.WGPersistentKeepalive != nil && *s.WGPersistentKeepalive < 0 {
+			return fmt.Errorf("WireGuard persistent-keepalive 无效")
+		}
+		for _, b := range s.WGReservedBytes {
+			if b < 0 || b > 255 {
+				return fmt.Errorf("WireGuard reserved 无效")
+			}
+		}
+		return nil
+	case "ssh":
+		if strings.TrimSpace(s.Username) == "" || s.Password == "" {
+			return fmt.Errorf("SSH 节点暂只支持密码认证")
+		}
+		return nil
+	case "snell":
+		if s.SnellVersion < 1 || s.SnellVersion > 6 {
+			return fmt.Errorf("Snell version 无效")
+		}
+		if s.SnellNetwork != "" && s.SnellNetwork != "tcp" && s.SnellNetwork != "udp" {
+			return fmt.Errorf("snell: network must be tcp or udp")
+		}
+		psk := s.SnellPSK
+		if psk == "" {
+			psk = s.Password
+		}
+		if psk == "" {
+			return fmt.Errorf("Snell psk 缺失")
+		}
+		if s.SnellVersion == 6 {
+			if s.SnellObfsMode != "" && s.SnellObfsMode != "none" {
+				return fmt.Errorf("snell: obfs_mode is only supported by version 1-5")
+			}
+			if s.SnellObfsHost != "" {
+				return fmt.Errorf("snell: obfs_host is only supported by version 1-5")
+			}
+			if len(psk) < 12 || len(psk) > 255 {
+				return fmt.Errorf("snell: v6 PSK length must be 12-255 bytes")
+			}
+			if s.SnellMode != "" && s.SnellMode != "default" &&
+				s.SnellMode != "unshaped" && s.SnellMode != "unsafe-raw" {
+				return fmt.Errorf("snell: unsupported v6 mode %q", s.SnellMode)
+			}
+			return nil
+		}
+		switch s.SnellObfsMode {
+		case "", "none", "http", "tls", "shadow-tls":
+		default:
+			return fmt.Errorf("Snell obfs 无效")
+		}
+		if s.SnellObfsHost != "" && (s.SnellObfsMode == "" || s.SnellObfsMode == "none") {
+			return fmt.Errorf("Snell obfs-host 需要 obfs")
+		}
+		if s.SnellMode != "" && s.SnellMode != "default" {
+			return fmt.Errorf("snell: mode is only supported by version 6")
+		}
+		return nil
+	default:
+		return s.ValidateClientOutbound(typ)
+	}
 }
 
 // SSClientPassword returns the client-side shadowsocks password. Single-user

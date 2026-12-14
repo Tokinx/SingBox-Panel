@@ -2,6 +2,7 @@ package panel
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -249,9 +250,21 @@ func (a *App) outboundExists(db *gorm.DB, tag string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	var n int64
-	err = db.Model(&model.CustomNode{}).Where("id = ? AND enabled = ? AND hidden_by_subscription_rule = ?", id, true, false).Count(&n).Error
-	return n > 0, err
+	var row model.CustomNode
+	if err := db.Where("id = ? AND enabled = ? AND hidden_by_subscription_rule = ?", id, true, false).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	n, ok := a.customNodeToNode(&row)
+	if !ok {
+		return false, fmt.Errorf("路由节点 %q 参数无法解析", tag)
+	}
+	if _, err := singbox.BuildClientOutbound(n.clientNode()); err != nil {
+		return false, fmt.Errorf("路由节点 %q 不支持用作服务端出站: %w", tag, err)
+	}
+	return true, nil
 }
 
 func stringSet(values []string) map[string]bool {

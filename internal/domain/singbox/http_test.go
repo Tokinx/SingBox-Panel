@@ -62,7 +62,7 @@ func TestHTTPShareLinkDefaultsAndResourceURLs(t *testing.T) {
 			t.Fatalf("%s: %+v %v", tc.link, n, err)
 		}
 	}
-	for _, link := range []string{"https://example.com/subscription/token", "http://example.com:99999", "unknown://example.com:443", "snell://secret@example.com:443"} {
+	for _, link := range []string{"https://example.com/subscription/token", "http://example.com:99999", "unknown://example.com:443", "snell://secret@example.com:443?version=6"} {
 		if _, err := ParseShareLink(link); err == nil {
 			t.Fatalf("must reject %q", link)
 		}

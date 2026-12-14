@@ -326,6 +326,7 @@ func (a *App) customNodeToNode(c *model.CustomNode) (node, bool) {
 			region:   regionFromName(cn.Name),
 			settings: cn.Settings,
 			user:     cn.User,
+			udp:      cn.UDP,
 		}, true
 	}
 
@@ -378,7 +379,27 @@ func (a *App) customNodeToNode(c *model.CustomNode) (node, bool) {
 		Version               int            `json:"version"`
 		ObfsMode              string         `json:"obfs_mode"`
 		ObfsHost              string         `json:"obfs_host"`
+		ObfsHostDash          string         `json:"obfs-host"`
 		Mode                  string         `json:"mode"`
+		PrivateKey            string         `json:"private_key"`
+		PrivateKeyDash        string         `json:"private-key"`
+		PublicKey             string         `json:"public_key"`
+		PublicKeyDash         string         `json:"public-key"`
+		PreSharedKey          string         `json:"pre_shared_key"`
+		PreSharedKeyDash      string         `json:"pre-shared-key"`
+		IP                    string         `json:"ip"`
+		IPv6                  string         `json:"ipv6"`
+		AllowedIPs            any            `json:"allowed_ips"`
+		AllowedIPsDash        any            `json:"allowed-ips"`
+		DNS                   any            `json:"dns"`
+		Reserved              any            `json:"reserved"`
+		MTU                   int            `json:"mtu"`
+		PersistentKeepalive   *int           `json:"persistent_keepalive"`
+		PersistentKeepaliveD  *int           `json:"persistent-keepalive"`
+		DialerProxy           string         `json:"dialer_proxy"`
+		DialerProxyDash       string         `json:"dialer-proxy"`
+		RemoteDNSResolve      *bool          `json:"remote_dns_resolve"`
+		RemoteDNSResolveDash  *bool          `json:"remote-dns-resolve"`
 	}
 	if len(c.Params) > 0 {
 		if err := json.Unmarshal(c.Params, &p); err != nil {
@@ -526,6 +547,9 @@ func (a *App) customNodeToNode(c *model.CustomNode) (node, bool) {
 		}
 		st.SnellVersion = p.Version
 		st.SnellPSK = p.PSK
+		if st.SnellPSK == "" {
+			st.SnellPSK = p.Password
+		}
 		st.SnellReuse = p.Reuse
 		st.SnellNetwork = strings.ToLower(strings.TrimSpace(p.Network))
 		st.SnellObfsMode = p.ObfsMode
@@ -533,7 +557,91 @@ func (a *App) customNodeToNode(c *model.CustomNode) (node, bool) {
 			st.SnellObfsMode = p.Obfs
 		}
 		st.SnellObfsHost = strings.TrimSpace(p.ObfsHost)
+		if st.SnellObfsHost == "" {
+			st.SnellObfsHost = strings.TrimSpace(p.ObfsHostDash)
+		}
 		st.SnellMode = p.Mode
+	case "ssh":
+		st.Username = p.Username
+		st.Password = p.Password
+	case "wireguard":
+		st.WGPrivateKey = strings.TrimSpace(p.PrivateKey)
+		if st.WGPrivateKey == "" {
+			st.WGPrivateKey = strings.TrimSpace(p.PrivateKeyDash)
+		}
+		st.WGPublicKey = strings.TrimSpace(p.PublicKey)
+		if st.WGPublicKey == "" {
+			st.WGPublicKey = strings.TrimSpace(p.PublicKeyDash)
+		}
+		st.WGPreSharedKey = strings.TrimSpace(p.PreSharedKey)
+		if st.WGPreSharedKey == "" {
+			st.WGPreSharedKey = strings.TrimSpace(p.PreSharedKeyDash)
+		}
+		st.WGIP = strings.TrimSpace(p.IP)
+		st.WGIPv6 = strings.TrimSpace(p.IPv6)
+		allowed := p.AllowedIPs
+		if allowed == nil {
+			allowed = p.AllowedIPsDash
+		}
+		if allowed != nil {
+			st.WGAllowedIPs = stringListParam(allowed)
+		}
+		if len(st.WGAllowedIPs) == 0 {
+			st.WGAllowedIPs = []string{"0.0.0.0/0"}
+		}
+		if p.DNS != nil {
+			st.WGDNS = stringListParam(p.DNS)
+		}
+		st.WGMTU = p.MTU
+		st.WGPersistentKeepalive = p.PersistentKeepalive
+		if st.WGPersistentKeepalive == nil {
+			st.WGPersistentKeepalive = p.PersistentKeepaliveD
+		}
+		st.WGDialerProxy = strings.TrimSpace(p.DialerProxy)
+		if st.WGDialerProxy == "" {
+			st.WGDialerProxy = strings.TrimSpace(p.DialerProxyDash)
+		}
+		st.WGRemoteDNSResolve = p.RemoteDNSResolve
+		if st.WGRemoteDNSResolve == nil {
+			st.WGRemoteDNSResolve = p.RemoteDNSResolveDash
+		}
+		switch v := p.Reserved.(type) {
+		case []any:
+			bytes := make([]int, 0, len(v))
+			for _, item := range v {
+				if num, ok := item.(float64); ok && num >= 0 && num <= 255 {
+					bytes = append(bytes, int(num))
+				} else {
+					return node{}, false
+				}
+			}
+			st.WGReservedBytes = bytes
+		case string:
+			v = strings.TrimSpace(v)
+			if v != "" {
+				items := strings.Split(v, ",")
+				bytes := make([]int, 0, len(items))
+				allInt := true
+				for _, item := range items {
+					item = strings.TrimSpace(item)
+					if item == "" {
+						allInt = false
+						break
+					}
+					n, err := strconv.Atoi(item)
+					if err != nil || n < 0 || n > 255 {
+						allInt = false
+						break
+					}
+					bytes = append(bytes, n)
+				}
+				if allInt && len(bytes) > 0 {
+					st.WGReservedBytes = bytes
+				} else {
+					st.WGReservedRaw = v
+				}
+			}
+		}
 	case "http":
 		st.Username, st.Password = p.Username, p.Password
 		st.HTTPPath = p.HTTPPath
@@ -576,6 +684,37 @@ func headerValues(value any) []string {
 		return []string{values}
 	default:
 		return []string{fmt.Sprint(value)}
+	}
+}
+
+func stringListParam(value any) []string {
+	switch values := value.(type) {
+	case []any:
+		out := make([]string, 0, len(values))
+		for _, item := range values {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		out := make([]string, 0, len(values))
+		for _, item := range values {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		var out []string
+		for _, item := range strings.Split(values, ",") {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
 	}
 }
 
@@ -887,6 +1026,10 @@ func formatProtocolDisplayName(typ string) string {
 		return "AnyTLS"
 	case "snell":
 		return "Snell"
+	case "wireguard":
+		return "WireGuard"
+	case "ssh":
+		return "SSH"
 	default:
 		return strings.ToUpper(typ)
 	}
@@ -908,6 +1051,7 @@ func (n node) clientNode() singbox.ClientNode {
 		Type:       n.typ,
 		Settings:   n.settings,
 		User:       n.getUserIdentity(),
+		UDP:        n.udp,
 	}
 }
 
@@ -1337,8 +1481,71 @@ func clashProxy(n node, seen map[string]int) map[string]any {
 		if st.SnellVersion > 0 {
 			base["version"] = st.SnellVersion
 		}
-		if st.SnellVersion == 5 && st.SnellObfsMode != "" && st.SnellObfsMode != "none" {
-			base["obfs-opts"] = map[string]any{"mode": st.SnellObfsMode}
+		if st.SnellObfsMode != "" && st.SnellObfsMode != "none" {
+			obfsOpts := map[string]any{"mode": st.SnellObfsMode}
+			if st.SnellObfsHost != "" {
+				obfsOpts["host"] = st.SnellObfsHost
+			}
+			base["obfs-opts"] = obfsOpts
+		}
+		base["udp"] = n.udpEnabled()
+	case "ssh":
+		base["type"] = "ssh"
+		username := st.Username
+		if username == "" {
+			username = u.Username
+		}
+		password := st.Password
+		if password == "" {
+			password = u.Password
+		}
+		if username != "" {
+			base["username"] = username
+		}
+		if password != "" {
+			base["password"] = password
+		}
+	case "wireguard":
+		base["type"] = "wireguard"
+		if st.WGIP != "" {
+			base["ip"] = st.WGIP
+		}
+		if st.WGIPv6 != "" {
+			base["ipv6"] = st.WGIPv6
+		}
+		if st.WGPrivateKey != "" {
+			base["private-key"] = st.WGPrivateKey
+		}
+		if st.WGPublicKey != "" {
+			base["public-key"] = st.WGPublicKey
+		}
+		if len(st.WGAllowedIPs) > 0 {
+			base["allowed-ips"] = st.WGAllowedIPs
+		} else {
+			base["allowed-ips"] = []string{"0.0.0.0/0"}
+		}
+		if st.WGPreSharedKey != "" {
+			base["pre-shared-key"] = st.WGPreSharedKey
+		}
+		if len(st.WGReservedBytes) > 0 {
+			base["reserved"] = st.WGReservedBytes
+		} else if st.WGReservedRaw != "" {
+			base["reserved"] = st.WGReservedRaw
+		}
+		if st.WGPersistentKeepalive != nil {
+			base["persistent-keepalive"] = *st.WGPersistentKeepalive
+		}
+		if st.WGMTU > 0 {
+			base["mtu"] = st.WGMTU
+		}
+		if st.WGDialerProxy != "" {
+			base["dialer-proxy"] = st.WGDialerProxy
+		}
+		if st.WGRemoteDNSResolve != nil {
+			base["remote-dns-resolve"] = *st.WGRemoteDNSResolve
+		}
+		if len(st.WGDNS) > 0 {
+			base["dns"] = st.WGDNS
 		}
 		base["udp"] = n.udpEnabled()
 	case "anytls":
@@ -1572,11 +1779,60 @@ func nodeParams(n node) map[string]string {
 		}
 		// Single-credential Snell authenticates with the PSK itself.
 		p["PSK"] = singbox.SnellClientPSK(st, u.Password)
-		if st.SnellVersion == 5 && st.SnellObfsMode != "" && st.SnellObfsMode != "none" {
+		if st.SnellObfsMode != "" && st.SnellObfsMode != "none" {
 			p["混淆"] = st.SnellObfsMode
+			if st.SnellObfsHost != "" {
+				p["混淆域名"] = st.SnellObfsHost
+			}
 		}
 		if st.SnellVersion == 6 && st.SnellMode != "" {
 			p["模式"] = st.SnellMode
+		}
+	case "ssh":
+		username := st.Username
+		if username == "" {
+			username = u.Username
+		}
+		password := st.Password
+		if password == "" {
+			password = u.Password
+		}
+		if username != "" {
+			p["用户名"] = username
+		}
+		if password != "" {
+			p["密码"] = password
+		}
+	case "wireguard":
+		if st.WGIP != "" {
+			p["IP"] = st.WGIP
+		}
+		if st.WGIPv6 != "" {
+			p["IPv6"] = st.WGIPv6
+		}
+		if st.WGPublicKey != "" {
+			p["公钥"] = st.WGPublicKey
+		}
+		if st.WGPrivateKey != "" {
+			p["私钥"] = st.WGPrivateKey
+		}
+		if st.WGPreSharedKey != "" {
+			p["预共享密钥"] = st.WGPreSharedKey
+		}
+		if len(st.WGAllowedIPs) > 0 {
+			p["AllowedIPs"] = strings.Join(st.WGAllowedIPs, ",")
+		}
+		if len(st.WGDNS) > 0 {
+			p["DNS"] = strings.Join(st.WGDNS, ",")
+		}
+		if st.WGMTU > 0 {
+			p["MTU"] = strconv.Itoa(st.WGMTU)
+		}
+		if st.WGPersistentKeepalive != nil {
+			p["Keepalive"] = strconv.Itoa(*st.WGPersistentKeepalive)
+		}
+		if st.WGDialerProxy != "" {
+			p["前置节点"] = st.WGDialerProxy
 		}
 	}
 	switch n.typ {

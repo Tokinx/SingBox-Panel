@@ -919,7 +919,7 @@ func parseClashProxy(m map[string]any) (ImportedNode, error) {
 	if typ == "" {
 		return ImportedNode{}, fmt.Errorf("缺少代理类型")
 	}
-	if typ == "wireguard" || typ == "socks4" {
+	if typ == "socks4" {
 		return ImportedNode{}, fmt.Errorf("暂不支持 Clash 代理类型 %q", typ)
 	}
 	server := strings.TrimSpace(getString(m, "server", "address", "host"))
@@ -946,31 +946,34 @@ func parseClashProxy(m map[string]any) (ImportedNode, error) {
 
 	// Common TLS fields. Trojan and the QUIC protocols are TLS by definition
 	// unless a profile explicitly disables it (Clash normally omits the field).
-	tls := getBool(m, "tls", "tls-enabled") || strings.EqualFold(strings.TrimSpace(getString(m, "type")), "https")
-	if _, present := lookupMapValue(m, "tls", "tls-enabled"); !present {
-		tls = tls || typ == "trojan" || typ == "hysteria2" || typ == "hysteria" || typ == "tuic" || typ == "anytls"
-	}
-	sni := getString(m, "sni", "servername", "server-name", "server_name", "peer")
-	if sni == "" {
-		sni = server
-	}
-	cn.Settings.TLS.Enabled = tls
-	cn.Settings.TLS.ServerName = sni
-	cn.Settings.TLS.Insecure = getBool(m, "skip-cert-verify", "skip_cert_verify", "insecure", "allow-insecure")
-	cn.Settings.TLS.Fingerprint = getString(m, "client-fingerprint", "fingerprint", "fp")
-	cn.Settings.TLS.ALPN = getStringList(m, "alpn")
-
-	if reality := yamlMap(getAny(m, "reality-opts", "reality_opts")); reality != nil || getBool(m, "reality") {
-		cn.Settings.TLS.Enabled = true
-		cn.Settings.TLS.Reality.Enabled = true
-		if reality != nil {
-			cn.Settings.TLS.Reality.PublicKey = getString(reality, "public-key", "public_key", "pbk")
-			if sid := getString(reality, "short-id", "short_id", "sid"); sid != "" {
-				cn.Settings.TLS.Reality.ShortID = []string{sid}
-			}
+	// WireGuard and SSH do not carry Clash TLS fields.
+	if typ != "wireguard" && typ != "ssh" {
+		tls := getBool(m, "tls", "tls-enabled") || strings.EqualFold(strings.TrimSpace(getString(m, "type")), "https")
+		if _, present := lookupMapValue(m, "tls", "tls-enabled"); !present {
+			tls = tls || typ == "trojan" || typ == "hysteria2" || typ == "hysteria" || typ == "tuic" || typ == "anytls"
 		}
-		if cn.Settings.TLS.Reality.PublicKey == "" {
-			return ImportedNode{}, fmt.Errorf("REALITY 缺少 public-key")
+		sni := getString(m, "sni", "servername", "server-name", "server_name", "peer")
+		if sni == "" {
+			sni = server
+		}
+		cn.Settings.TLS.Enabled = tls
+		cn.Settings.TLS.ServerName = sni
+		cn.Settings.TLS.Insecure = getBool(m, "skip-cert-verify", "skip_cert_verify", "insecure", "allow-insecure")
+		cn.Settings.TLS.Fingerprint = getString(m, "client-fingerprint", "fingerprint", "fp")
+		cn.Settings.TLS.ALPN = getStringList(m, "alpn")
+
+		if reality := yamlMap(getAny(m, "reality-opts", "reality_opts")); reality != nil || getBool(m, "reality") {
+			cn.Settings.TLS.Enabled = true
+			cn.Settings.TLS.Reality.Enabled = true
+			if reality != nil {
+				cn.Settings.TLS.Reality.PublicKey = getString(reality, "public-key", "public_key", "pbk")
+				if sid := getString(reality, "short-id", "short_id", "sid"); sid != "" {
+					cn.Settings.TLS.Reality.ShortID = []string{sid}
+				}
+			}
+			if cn.Settings.TLS.Reality.PublicKey == "" {
+				return ImportedNode{}, fmt.Errorf("REALITY 缺少 public-key")
+			}
 		}
 	}
 
@@ -1121,8 +1124,8 @@ func parseClashProxy(m map[string]any) (ImportedNode, error) {
 		if cn.Settings.SnellVersion == 0 {
 			cn.Settings.SnellVersion = 5
 		}
-		if cn.Settings.SnellVersion != 4 && cn.Settings.SnellVersion != 5 && cn.Settings.SnellVersion != 6 {
-			return ImportedNode{}, fmt.Errorf("snell 版本必须是 4、5 或 6")
+		if cn.Settings.SnellVersion < 1 || cn.Settings.SnellVersion > 6 {
+			return ImportedNode{}, fmt.Errorf("snell 版本必须是 1 至 6")
 		}
 		obfs := yamlMap(getAny(m, "obfs-opts", "obfs_opts"))
 		if obfs != nil {
@@ -1135,19 +1138,96 @@ func parseClashProxy(m map[string]any) (ImportedNode, error) {
 			cn.Settings.SnellObfsHost = getString(m, "obfs-host", "obfs_host")
 		}
 		cn.Settings.SnellMode = getString(m, "mode")
+	case "ssh":
+		cn.Settings.Username = getString(m, "username", "user")
+		cn.Settings.Password = getString(m, "password", "passwd")
+		if cn.Settings.Username == "" || cn.Settings.Password == "" {
+			return ImportedNode{}, fmt.Errorf("ssh 缺少 username 或 password")
+		}
+	case "wireguard":
+		cn.Settings.WGPrivateKey = getString(m, "private-key", "private_key", "privatekey", "secret-key", "secretkey")
+		cn.Settings.WGPublicKey = getString(m, "public-key", "public_key", "publickey", "peer-public-key", "peer_public_key")
+		cn.Settings.WGPreSharedKey = getString(m, "pre-shared-key", "pre_shared_key", "presharedkey")
+		ip := getString(m, "ip", "ipv4")
+		ipv6 := getString(m, "ipv6")
+		if ip == "" || ipv6 == "" {
+			for _, item := range getStringList(m, "address", "addresses", "local-address", "local_address") {
+				if ip == "" && !strings.Contains(item, ":") {
+					ip = item
+				} else if ipv6 == "" && strings.Contains(item, ":") {
+					ipv6 = item
+				}
+			}
+		}
+		cn.Settings.WGIP = ip
+		cn.Settings.WGIPv6 = ipv6
+		cn.Settings.WGAllowedIPs = getStringList(m, "allowed-ips", "allowed_ips", "allowedips")
+		if len(cn.Settings.WGAllowedIPs) == 0 {
+			cn.Settings.WGAllowedIPs = []string{"0.0.0.0/0"}
+		}
+		cn.Settings.WGDNS = getStringList(m, "dns")
+		if rawReserved, ok := lookupMapValue(m, "reserved", "reserve"); ok && rawReserved != nil {
+			switch r := rawReserved.(type) {
+			case []any:
+				out := make([]int, 0, len(r))
+				for _, item := range r {
+					n, err := parseWireGuardReservedItem(item)
+					if err != nil {
+						return ImportedNode{}, err
+					}
+					out = append(out, n)
+				}
+				cn.Settings.WGReservedBytes = out
+			case []int:
+				for _, n := range r {
+					if n < 0 || n > 255 {
+						return ImportedNode{}, fmt.Errorf("WireGuard reserved 无效")
+					}
+				}
+				cn.Settings.WGReservedBytes = append([]int(nil), r...)
+			case string:
+				bytes, rawStr, err := parseWireGuardReservedString(r)
+				if err != nil {
+					return ImportedNode{}, err
+				}
+				cn.Settings.WGReservedBytes = bytes
+				cn.Settings.WGReservedRaw = rawStr
+			}
+		}
+		if _, ok := lookupMapValue(m, "mtu"); ok {
+			mtuStr := getString(m, "mtu")
+			mtu, err := strconv.Atoi(mtuStr)
+			if err != nil || mtu < 1 {
+				return ImportedNode{}, fmt.Errorf("WireGuard mtu 无效")
+			}
+			cn.Settings.WGMTU = mtu
+		}
+		if _, ok := lookupMapValue(m, "persistent-keepalive", "persistent_keepalive", "persistentKeepalive"); ok {
+			pkStr := getString(m, "persistent-keepalive", "persistent_keepalive", "persistentKeepalive")
+			pk, err := strconv.Atoi(pkStr)
+			if err != nil || pk < 0 {
+				return ImportedNode{}, fmt.Errorf("WireGuard persistent-keepalive 无效")
+			}
+			cn.Settings.WGPersistentKeepalive = &pk
+		}
+		cn.Settings.WGDialerProxy = getString(m, "dialer-proxy", "dialer_proxy", "dialerProxy")
+		if _, ok := lookupMapValue(m, "remote-dns-resolve", "remote_dns_resolve", "remoteDnsResolve"); ok {
+			b := getBool(m, "remote-dns-resolve", "remote_dns_resolve", "remoteDnsResolve")
+			cn.Settings.WGRemoteDNSResolve = &b
+		}
 	default:
 		return ImportedNode{}, fmt.Errorf("暂不支持协议 %q", typ)
 	}
 
-	validateSettings := cn.Settings
-	if typ == "snell" {
-		validateSettings.SnellVersion = SnellOutboundVersion(validateSettings.SnellVersion)
-	}
-	if err := validateSettings.ValidateClientOutbound(typ); err != nil {
+	if err := cn.Settings.ValidateExternalClient(typ); err != nil {
 		return ImportedNode{}, err
 	}
 	node := importedNodeFromClient(cn, "", false)
-	node.Params["udp"] = typ != "http" && getBoolDefault(m, true, "udp", "udp-relay")
+	if typ == "ssh" {
+		delete(node.Params, "udp")
+	} else {
+		node.Params["udp"] = typ != "http" && getBoolDefault(m, true, "udp", "udp-relay")
+	}
 	if cn.Settings.PacketEncoding != "" {
 		node.Params["packet_encoding"] = cn.Settings.PacketEncoding
 	}
@@ -1436,6 +1516,12 @@ func importedNodeFromClient(cn ClientNode, link string, preserveLink bool) Impor
 // response and would not match the structured-node API's stable names.
 func clientParams(cn ClientNode) map[string]any {
 	p := map[string]any{"udp": cn.Type != "http"}
+	if cn.UDP != nil {
+		p["udp"] = *cn.UDP
+	}
+	if cn.Type == "ssh" {
+		delete(p, "udp")
+	}
 	st := cn.Settings
 	if cn.User.UUID != "" {
 		p["uuid"] = cn.User.UUID
@@ -1449,7 +1535,7 @@ func clientParams(cn ClientNode) map[string]any {
 	if cn.Type == "shadowsocks" && st.SSServerPSK != "" {
 		p["password"] = st.SSServerPSK
 	}
-	if cn.Type == "socks" || cn.Type == "http" {
+	if cn.Type == "socks" || cn.Type == "http" || cn.Type == "ssh" {
 		if st.Username != "" {
 			p["username"] = st.Username
 		}
@@ -1579,7 +1665,72 @@ func clientParams(cn ClientNode) map[string]any {
 	if st.SnellMode != "" {
 		p["mode"] = st.SnellMode
 	}
+	if st.WGPrivateKey != "" {
+		p["private_key"] = st.WGPrivateKey
+	}
+	if st.WGPublicKey != "" {
+		p["public_key"] = st.WGPublicKey
+	}
+	if st.WGPreSharedKey != "" {
+		p["pre_shared_key"] = st.WGPreSharedKey
+	}
+	if st.WGIP != "" {
+		p["ip"] = st.WGIP
+	}
+	if st.WGIPv6 != "" {
+		p["ipv6"] = st.WGIPv6
+	}
+	if len(st.WGAllowedIPs) > 0 {
+		p["allowed_ips"] = st.WGAllowedIPs
+	}
+	if len(st.WGDNS) > 0 {
+		p["dns"] = st.WGDNS
+	}
+	if len(st.WGReservedBytes) > 0 {
+		p["reserved"] = st.WGReservedBytes
+	} else if st.WGReservedRaw != "" {
+		p["reserved"] = st.WGReservedRaw
+	}
+	if st.WGMTU > 0 {
+		p["mtu"] = st.WGMTU
+	}
+	if st.WGPersistentKeepalive != nil {
+		p["persistent_keepalive"] = *st.WGPersistentKeepalive
+	}
+	if st.WGDialerProxy != "" {
+		p["dialer_proxy"] = st.WGDialerProxy
+	}
+	if st.WGRemoteDNSResolve != nil {
+		p["remote_dns_resolve"] = *st.WGRemoteDNSResolve
+	}
 	return p
+}
+
+func parseWireGuardReservedItem(v any) (int, error) {
+	switch x := v.(type) {
+	case int:
+		if x >= 0 && x <= 255 {
+			return x, nil
+		}
+	case int64:
+		if x >= 0 && x <= 255 {
+			return int(x), nil
+		}
+	case uint64:
+		if x <= 255 {
+			return int(x), nil
+		}
+	case float64:
+		if x >= 0 && x <= 255 && x == math.Trunc(x) {
+			return int(x), nil
+		}
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		if err == nil && n >= 0 && n <= 255 {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("WireGuard reserved 无效")
 }
 
 // NormalizeProtocol maps subscription and UI aliases to the sing-box client
@@ -1599,6 +1750,10 @@ func NormalizeProtocol(v string) string {
 		return "hysteria"
 	case "tuic", "tuic-v4", "tuic-v5":
 		return "tuic"
+	case "wg", "wireguard":
+		return "wireguard"
+	case "ssh":
+		return "ssh"
 	case "httpupgrade":
 		return "httpupgrade"
 	default:

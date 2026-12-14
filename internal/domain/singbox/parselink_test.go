@@ -3,6 +3,9 @@ package singbox
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -279,5 +282,248 @@ func TestParseShareLinkTrimsALPNItems(t *testing.T) {
 	}
 	if len(node.Settings.TLS.ALPN) != 2 || node.Settings.TLS.ALPN[1] != "http/1.1" {
 		t.Fatalf("ALPN = %#v", node.Settings.TLS.ALPN)
+	}
+}
+
+func TestParseShareLinkSupportsAllPortedSchemes(t *testing.T) {
+	const (
+		wgPrivateKey = "cHJpdmF0ZS1rZXktcGxhY2Vob2xkZXI="
+		wgPublicKey  = "cHVibGljLWtleS1wbGFjZWhvbGRlcg=="
+	)
+	cases := []struct {
+		name     string
+		uri      string
+		wantType string
+	}{
+		{"ss", "ss://YWVzLTI1Ni1nY206cGFzc0BleGFtcGxlLmNvbTo4NDQz#SS", "shadowsocks"},
+		{"vmess", "vmess://eyJ2IjoiMiIsInBzIjoiVk1lc3MiLCJhZGQiOiJleGFtcGxlLmNvbSIsInBvcnQiOiI0NDMiLCJpZCI6IjEyMzQ1Njc4LTEyMzQtMTIzNC0xMjM0LTEyMzQ1Njc4OTBhYiIsImFpZCI6IjAiLCJzY3kiOiJhdXRvIiwibmV0Ijoid3MiLCJ0eXBlIjoiIiwiaG9zdCI6ImV4YW1wbGUuY29tIiwicGF0aCI6Ii93cyIsInRscyI6InRscyJ9", "vmess"},
+		{"vless", "vless://12345678-1234-1234-1234-1234567890ab@example.com:443?type=ws&security=tls&host=example.com&path=%2Fws#VLESS", "vless"},
+		{"trojan", "trojan://secret@example.com:443?type=ws&host=example.com&path=%2Ftrojan#Trojan", "trojan"},
+		{"hysteria", "hysteria://example.com:443?upmbps=20&downmbps=100&obfs=salamander#Hysteria", "hysteria"},
+		{"hysteria2", "hysteria2://password@example.com:443?sni=example.com#Hysteria2", "hysteria2"},
+		{"socks5", "socks5://user:pass@example.com:1080#Socks", "socks"},
+		{"anytls", "anytls://password@example.com:443?sni=example.com#AnyTLS", "anytls"},
+		{"ssh", "ssh://demo-user:demo-pass@example.com:22#SSH", "ssh"},
+		{"snell", "snell://placeholder-psk@example.com:44046?version=3#Snell", "snell"},
+		{"wireguard", "wireguard://" + wgPrivateKey + "@example.com:51820?public-key=" + url.QueryEscape(wgPublicKey) + "&ip=172.16.0.2%2F32#WireGuard", "wireguard"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cn, err := ParseShareLink(tc.uri)
+			if err != nil {
+				t.Fatalf("ParseShareLink(%q): %v", tc.uri, err)
+			}
+			if cn.Type != tc.wantType || cn.Name == "" {
+				t.Fatalf("parsed = %+v, want type %q", cn, tc.wantType)
+			}
+		})
+	}
+}
+
+func TestParseSSHShareLink(t *testing.T) {
+	cn, err := ParseShareLink("ssh://demo%2Buser:p%40ss%3Aword@example.com:22#SSH-Encoded")
+	if err != nil {
+		t.Fatalf("ParseShareLink(ssh): %v", err)
+	}
+	if cn.Type != "ssh" || cn.Name != "SSH-Encoded" || cn.Server != "example.com" || cn.ServerPort != 22 ||
+		cn.Settings.Username != "demo+user" || cn.Settings.Password != "p@ss:word" {
+		t.Fatalf("parsed ssh = %+v", cn)
+	}
+
+	fallback, err := ParseShareLink("ssh://demo-user:demo-pass@example.com:2222")
+	if err != nil {
+		t.Fatalf("ParseShareLink(ssh fallback): %v", err)
+	}
+	if fallback.Name != "example.com:2222" {
+		t.Fatalf("fallback name = %q, want example.com:2222", fallback.Name)
+	}
+
+	for _, bad := range []string{
+		"ssh://demo-user@example.com:22#SSH-KeyOnly",
+		"ssh://:demo-pass@example.com:22#SSH-NoUser",
+		"ssh://demo-user:demo-pass@example.com#SSH-NoPort",
+	} {
+		if _, err := ParseShareLink(bad); err == nil {
+			t.Fatalf("ParseShareLink(%q) should fail", bad)
+		}
+	}
+
+	link, err := BuildShareLink(cn)
+	if err != nil {
+		t.Fatalf("BuildShareLink(ssh): %v", err)
+	}
+	roundTrip, err := ParseShareLink(link)
+	if err != nil {
+		t.Fatalf("ParseShareLink(%q): %v", link, err)
+	}
+	if roundTrip.Settings.Username != "demo+user" || roundTrip.Settings.Password != "p@ss:word" || roundTrip.Name != "SSH-Encoded" {
+		t.Fatalf("ssh round trip = %+v", roundTrip)
+	}
+}
+
+func TestParseSnellShareLink(t *testing.T) {
+	cn, err := ParseShareLink("snell://placeholder%2Bpsk%2Fvalue@example.com:44046?version=5&obfs=shadow-tls&obfs-host=cdn.example.com#Snell-Encoded")
+	if err != nil {
+		t.Fatalf("ParseShareLink(snell): %v", err)
+	}
+	if cn.Type != "snell" || cn.Name != "Snell-Encoded" || cn.Server != "example.com" || cn.ServerPort != 44046 ||
+		cn.Settings.SnellPSK != "placeholder+psk/value" || cn.Settings.SnellVersion != 5 ||
+		cn.Settings.SnellObfsMode != "shadow-tls" || cn.Settings.SnellObfsHost != "cdn.example.com" {
+		t.Fatalf("parsed snell = %+v", cn)
+	}
+
+	def, err := ParseShareLink("snell://placeholder-psk@example.com:44046")
+	if err != nil {
+		t.Fatalf("ParseShareLink(snell default): %v", err)
+	}
+	if def.Settings.SnellVersion != 1 || def.Name != "example.com:44046" {
+		t.Fatalf("snell default = %+v", def)
+	}
+	for _, v := range []int{1, 2, 3, 4, 5} {
+		got, err := ParseShareLink("snell://placeholder-psk@example.com:44046?version=" + string(rune('0'+v)) + "#Snell")
+		if err != nil || got.Settings.SnellVersion != v {
+			t.Fatalf("version %d failed: %+v %v", v, got, err)
+		}
+	}
+
+	for _, bad := range []string{
+		"snell://@example.com:44046#Snell-NoPsk",
+		"snell://placeholder-psk@example.com:44046?version=6#Snell-InvalidVersion",
+		"snell://placeholder-psk@example.com:44046?version=0#Snell-ZeroVersion",
+		"snell://placeholder-psk@example.com:44046?obfs=unknown#Snell-InvalidObfsMode",
+		"snell://placeholder-psk@example.com:44046?obfs-host=cdn.example.com#Snell-InvalidObfs",
+		"snell://placeholder-psk@example.com#Snell-NoPort",
+	} {
+		if _, err := ParseShareLink(bad); err == nil {
+			t.Fatalf("ParseShareLink(%q) should fail", bad)
+		}
+	}
+
+	link, err := BuildShareLink(cn)
+	if err != nil {
+		t.Fatalf("BuildShareLink(snell): %v", err)
+	}
+	roundTrip, err := ParseShareLink(link)
+	if err != nil {
+		t.Fatalf("ParseShareLink(%q): %v", link, err)
+	}
+	if roundTrip.Settings.SnellPSK != "placeholder+psk/value" || roundTrip.Settings.SnellVersion != 5 ||
+		roundTrip.Settings.SnellObfsMode != "shadow-tls" || roundTrip.Settings.SnellObfsHost != "cdn.example.com" {
+		t.Fatalf("snell round trip = %+v", roundTrip)
+	}
+	if _, err := BuildShareLink(ClientNode{
+		Name: "Snell-v6", Server: "example.com", ServerPort: 44046, Type: "snell",
+		Settings: InboundSettings{SnellVersion: 6, SnellPSK: "123456789012"},
+	}); err == nil {
+		t.Fatal("BuildShareLink should reject snell v6")
+	}
+}
+
+func TestParseWireGuardShareLink(t *testing.T) {
+	const (
+		wgPrivateKey   = "cHJpdmF0ZS1rZXkrcGxhY2Vob2xkZXI="
+		wgPublicKey    = "cHVibGljLWtleS1wbGFjZWhvbGRlcg=="
+		wgPreSharedKey = "cHJlc2hhcmVkLWtleS1wbGFjZWhvbGRlcg=="
+	)
+	uri := "wg://" + url.QueryEscape(wgPrivateKey) + "@example.com:51820" +
+		"?public-key=" + url.QueryEscape(wgPublicKey) +
+		"&pre-shared-key=" + url.QueryEscape(wgPreSharedKey) +
+		"&address=172.16.0.2%2F32,2606%3A4700%3A110%3A8765%3Aabcd%3Aef01%3A2345%3A6789%2F128" +
+		"&dns=1.1.1.1,8.8.8.8&mtu=1280&reserved=1,2,3" +
+		"&dialer-proxy=%E5%89%8D%E7%BD%AE%E8%8A%82%E7%82%B9&udp=false" +
+		"&persistent-keepalive=25&remote-dns-resolve=true#WG-Alias"
+
+	cn, err := ParseShareLink(uri)
+	if err != nil {
+		t.Fatalf("ParseShareLink(wg): %v", err)
+	}
+	if cn.Type != "wireguard" || cn.Name != "WG-Alias" || cn.Server != "example.com" || cn.ServerPort != 51820 {
+		t.Fatalf("wg header = %+v", cn)
+	}
+	st := cn.Settings
+	if st.WGPrivateKey != wgPrivateKey || st.WGPublicKey != wgPublicKey || st.WGPreSharedKey != wgPreSharedKey {
+		t.Fatalf("wg keys = %+v", st)
+	}
+	if st.WGIP != "172.16.0.2/32" || st.WGIPv6 != "2606:4700:110:8765:abcd:ef01:2345:6789/128" {
+		t.Fatalf("wg ips = %q / %q", st.WGIP, st.WGIPv6)
+	}
+	if !reflect.DeepEqual(st.WGAllowedIPs, []string{"0.0.0.0/0"}) {
+		t.Fatalf("default allowed-ips = %#v", st.WGAllowedIPs)
+	}
+	if !reflect.DeepEqual(st.WGDNS, []string{"1.1.1.1", "8.8.8.8"}) {
+		t.Fatalf("dns = %#v", st.WGDNS)
+	}
+	if !reflect.DeepEqual(st.WGReservedBytes, []int{1, 2, 3}) || st.WGMTU != 1280 || st.WGDialerProxy != "前置节点" {
+		t.Fatalf("wg options = %+v", st)
+	}
+	if st.WGPersistentKeepalive == nil || *st.WGPersistentKeepalive != 25 ||
+		st.WGRemoteDNSResolve == nil || !*st.WGRemoteDNSResolve ||
+		cn.UDP == nil || *cn.UDP {
+		t.Fatalf("wg pointer options = keepalive:%v remoteDNS:%v udp:%v", st.WGPersistentKeepalive, st.WGRemoteDNSResolve, cn.UDP)
+	}
+
+	// Alias coverage + unencoded '+' restoration in query keys + string reserved + fallback name
+	aliasURI := "wireguard://@wg.example.com:51820?secret-key=abc+def=&peer_public_key=xyz+123=&ipv4=10.0.0.2/32&allowed_ips=10.0.0.0/8,::/0&reserve=AAAA"
+	alias, err := ParseShareLink(aliasURI)
+	if err != nil {
+		t.Fatalf("ParseShareLink(alias): %v", err)
+	}
+	if alias.Name != "wg.example.com:51820" || alias.Settings.WGPrivateKey != "abc+def=" ||
+		alias.Settings.WGPublicKey != "xyz+123=" || alias.Settings.WGIP != "10.0.0.2/32" ||
+		!reflect.DeepEqual(alias.Settings.WGAllowedIPs, []string{"10.0.0.0/8", "::/0"}) ||
+		alias.Settings.WGReservedRaw != "AAAA" {
+		t.Fatalf("alias parsed = %+v", alias)
+	}
+
+	for _, bad := range []string{
+		"wireguard://@wg.example.com:51820?public-key=pub&ip=10.0.0.2/32",
+		"wireguard://priv@wg.example.com:51820?ip=10.0.0.2/32",
+		"wireguard://priv@wg.example.com:51820?public-key=pub",
+		"wireguard://priv@wg.example.com:51820?public-key=pub&ip=10.0.0.2/32&reserved=256,0,0",
+		"wireguard://priv@wg.example.com:51820?public-key=pub&ip=10.0.0.2/32&mtu=0",
+		"wireguard://priv@wg.example.com:51820?public-key=pub&ip=10.0.0.2/32&persistent-keepalive=-1",
+	} {
+		if _, err := ParseShareLink(bad); err == nil {
+			t.Fatalf("ParseShareLink(%q) should fail", bad)
+		}
+	}
+
+	link, err := BuildShareLink(cn)
+	if err != nil {
+		t.Fatalf("BuildShareLink(wg): %v", err)
+	}
+	roundTrip, err := ParseShareLink(link)
+	if err != nil {
+		t.Fatalf("ParseShareLink(%q): %v", link, err)
+	}
+	if roundTrip.Settings.WGPrivateKey != wgPrivateKey || roundTrip.Settings.WGPublicKey != wgPublicKey ||
+		!reflect.DeepEqual(roundTrip.Settings.WGReservedBytes, []int{1, 2, 3}) ||
+		roundTrip.UDP == nil || *roundTrip.UDP {
+		t.Fatalf("wg round trip = %+v", roundTrip)
+	}
+}
+
+func TestBuildClientOutboundRejectsUnsupportedExternalProtocols(t *testing.T) {
+	for _, node := range []ClientNode{
+		{Name: "SSH", Server: "example.com", ServerPort: 22, Type: "ssh", Settings: InboundSettings{Username: "u", Password: "p"}},
+		{Name: "WG", Server: "example.com", ServerPort: 51820, Type: "wireguard", Settings: InboundSettings{WGPrivateKey: "priv", WGPublicKey: "pub", WGIP: "10.0.0.2/32"}},
+		{Name: "Snell-v3", Server: "example.com", ServerPort: 44046, Type: "snell", Settings: InboundSettings{SnellVersion: 3, SnellPSK: "psk"}},
+		{Name: "Snell-shadowtls", Server: "example.com", ServerPort: 44046, Type: "snell", Settings: InboundSettings{SnellVersion: 5, SnellPSK: "psk", SnellObfsMode: "shadow-tls", SnellObfsHost: "cdn.example.com"}},
+	} {
+		if _, err := BuildClientOutbound(node); err == nil {
+			t.Fatalf("BuildClientOutbound(%s) should fail", node.Type)
+		}
+	}
+	if err := (InboundSettings{SnellVersion: 3, SnellPSK: "psk"}).ValidateExternalClient("snell"); err != nil {
+		t.Fatalf("ValidateExternalClient should accept snell v3: %v", err)
+	}
+	if err := (InboundSettings{SnellVersion: 3, SnellPSK: "psk"}).ValidateClientOutbound("snell"); err == nil {
+		t.Fatal("ValidateClientOutbound must still reject snell v3")
+	}
+	if err := (InboundSettings{SnellVersion: 3, SnellPSK: "psk"}).Validate("snell"); err == nil {
+		t.Fatal("Validate must still reject snell v3")
+	}
+	if !strings.Contains("wireguard", "wire") {
+		t.Fatal("unreachable")
 	}
 }
