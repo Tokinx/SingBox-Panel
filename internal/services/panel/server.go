@@ -212,22 +212,18 @@ func (a *App) routes() *gin.Engine {
 		admin.GET("/users/:id", a.getUser)
 		admin.PUT("/users/:id", a.updateUser)
 		admin.GET("/users/:id/access", a.getUserAccess)
-		admin.GET("/users/:id/clash-config", a.getUserClashConfig)
-		admin.PUT("/users/:id/clash-config", a.updateUserClashConfig)
 		admin.GET("/users/:id/sub-fetches", a.listUserSubscriptionFetches)
 		admin.GET("/users/:id/sub-fetch-location", a.userSubscriptionIPLocation)
 		admin.GET("/users/:id/traffic", a.userTraffic)
 		admin.PUT("/users/:id/access", a.updateUserAccess)
 		admin.DELETE("/users/:id", a.deleteUser)
 
-		// Clash.Meta templates, global defaults, and live config preview.
-		admin.GET("/clash/templates", a.listClashTemplates)
-		admin.POST("/clash/templates", a.createClashTemplate)
-		admin.PUT("/clash/templates/:id", a.updateClashTemplate)
-		admin.DELETE("/clash/templates/:id", a.deleteClashTemplate)
-		admin.POST("/clash/templates/:id/reset", a.resetClashTemplate)
-		admin.GET("/clash/default-config", a.getClashDefaultConfig)
-		admin.PUT("/clash/default-config", a.updateClashDefaultConfig)
+		// Clash.Meta unified configuration profiles and live preview.
+		admin.GET("/clash/profiles", a.listClashProfiles)
+		admin.GET("/clash/profiles/:id", a.getClashProfile)
+		admin.POST("/clash/profiles", a.createClashProfile)
+		admin.PUT("/clash/profiles/:id", a.updateClashProfile)
+		admin.DELETE("/clash/profiles/:id", a.deleteClashProfile)
 		admin.POST("/clash/preview", a.previewClashConfig)
 
 		// Hand-added external nodes merged into subscriptions (not managed here).

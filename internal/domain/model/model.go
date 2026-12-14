@@ -115,8 +115,8 @@ type User struct {
 	LastSubUA     string     `gorm:"size:255" json:"last_sub_ua"`
 	SubFetchCount int64      `gorm:"not null;default:0" json:"sub_fetch_count"`
 
-	// Per-user Clash.Meta subscription configuration override (JSON: {mode, config}).
-	ClashConfig JSONText `gorm:"type:text" json:"clash_config,omitempty"`
+	// ClashConfig is a legacy column kept for v40 database compatibility.
+	ClashConfig JSONText `gorm:"type:text" json:"-"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -494,7 +494,7 @@ type CustomNodeSubscription struct {
 	UpdatedAt             time.Time              `json:"updated_at"`
 }
 
-// ClashTemplate stores an administrator-defined Clash.Meta configuration template.
+// ClashTemplate is a legacy v40 entity kept so migrations v1..v40 remain valid.
 type ClashTemplate struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
 	Name      string    `gorm:"size:128;not null" json:"name"`
@@ -504,12 +504,24 @@ type ClashTemplate struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// ClashProfile stores a unified Clash.Meta configuration profile containing
+// both the template YAML and subscription rendering options/rules/overrides.
+type ClashProfile struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	Name         string    `gorm:"size:128;not null" json:"name"`
+	Remark       string    `gorm:"size:255" json:"remark"`
+	TemplateYAML string    `gorm:"type:text" json:"template_yaml"`
+	Config       JSONText  `gorm:"type:text" json:"config"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
 // AllModels lists every entity for AutoMigrate.
 func AllModels() []any {
 	return []any{
 		&User{}, &UserNodeOrder{}, &Server{}, &Inbound{}, &Outbound{}, &RouteRule{}, &RuleSet{}, &Setting{}, &TrafficRecord{},
 		&CustomNodeSubscription{}, &CustomNode{}, &TrafficHourly{}, &SubscriptionFetch{}, &TrafficUserHourly{}, &UserTrafficIdentity{}, &TrafficReportCursor{}, &InboundTrafficIdentity{},
-		&PortForward{}, &TrafficForwardRecord{}, &TrafficForwardHourly{}, &ForwardTrafficIdentity{}, &ClashTemplate{},
+		&PortForward{}, &TrafficForwardRecord{}, &TrafficForwardHourly{}, &ForwardTrafficIdentity{}, &ClashTemplate{}, &ClashProfile{},
 	}
 }
 

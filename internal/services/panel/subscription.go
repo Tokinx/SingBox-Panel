@@ -90,7 +90,7 @@ func (a *App) handleSubscription(c *gin.Context) {
 		if isTruthyQuery(c.Query("nodes")) || isTruthyQuery(c.Query("raw")) {
 			a.writeClashNodes(c, nodes)
 		} else {
-			a.writeClashProfile(c, &user, nodes)
+			a.writeClashProfile(c, nodes)
 		}
 	case "shadowrocket":
 		a.writeShadowrocket(c, nodes)
@@ -1140,51 +1140,50 @@ func (a *App) writeClashNodes(c *gin.Context, nodes []node) {
 	c.Data(http.StatusOK, "text/yaml; charset=utf-8", data)
 }
 
-func (a *App) writeClashProfile(c *gin.Context, user *model.User, nodes []node) {
-	cfg := a.resolveUserEffectiveClashConfig(user)
+func (a *App) writeClashProfile(c *gin.Context, nodes []node) {
+	var configParam string
 	if c != nil && c.Request != nil {
-		if tplOverride := strings.TrimSpace(c.Query("template")); tplOverride != "" {
-			if tplOverride == clashBuiltinMetaDefaultID {
-				cfg.TemplateMode = clashTemplateModeBuiltin
-				cfg.TemplateID = clashBuiltinMetaDefaultID
-			} else {
-				cfg.TemplateMode = clashTemplateModeCustom
-				cfg.TemplateID = tplOverride
+		for _, key := range []string{"config", "profile", "template"} {
+			if v := strings.TrimSpace(c.Query(key)); v != "" {
+				configParam = v
+				break
 			}
 		}
 	}
+	if configParam == "" || a == nil || a.db == nil {
+		a.writeClashNodes(c, nodes)
+		return
+	}
 
-	templateYAML := a.resolveSubscriptionTemplateYAML(cfg)
+	id, err := strconv.ParseUint(configParam, 10, 64)
+	if err != nil || id == 0 {
+		a.writeClashNodes(c, nodes)
+		return
+	}
+
+	var row model.ClashProfile
+	if err := a.db.First(&row, uint(id)).Error; err != nil {
+		a.writeClashNodes(c, nodes)
+		return
+	}
+
+	dto := clashProfileToDTO(row)
 	proxies, _ := clashProxies(nodes)
 	res, err := clashrender.Render(clashrender.RenderInput{
 		Proxies:      proxies,
-		TemplateYAML: templateYAML,
-		Routing:      cfg.Routing,
-		OverrideYAML: cfg.OverrideYAML,
-		Options:      cfg.Options,
+		TemplateYAML: dto.TemplateYAML,
+		Routing:      dto.Routing,
+		OverrideYAML: dto.OverrideYAML,
+		Options:      dto.Options,
 	})
 	if err != nil {
-		log.Printf("clash subscription render failed (user=%v), falling back to builtin template: %v", userIDForLog(user), err)
-		res, err = clashrender.Render(clashrender.RenderInput{
-			Proxies:      proxies,
-			TemplateYAML: clashrender.DefaultMetaTemplate(),
-			Options:      cfg.Options,
-		})
-		if err != nil {
-			a.writeClashNodes(c, nodes)
-			return
-		}
+		log.Printf("clash subscription render failed (profile=%d): %v", row.ID, err)
+		a.writeClashNodes(c, nodes)
+		return
 	}
 
 	c.Header("Cache-Control", "no-store")
 	c.Data(http.StatusOK, "text/yaml; charset=utf-8", []byte(res.YAML))
-}
-
-func userIDForLog(user *model.User) uint {
-	if user == nil {
-		return 0
-	}
-	return user.ID
 }
 
 // writeShadowrocket emits the YAML proxy list understood by Shadowrocket.

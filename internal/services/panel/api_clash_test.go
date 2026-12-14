@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm"
 
 	"github.com/tokinx/singbox-panel/internal/config"
 	"github.com/tokinx/singbox-panel/internal/domain/clashrender"
@@ -104,548 +104,419 @@ func doAuthJSON(t *testing.T, handler http.Handler, method, path, token, body st
 	return rec
 }
 
-func parseYAMLDoc(t *testing.T, raw string) map[string]any {
-	t.Helper()
-	var doc any
-	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
-		t.Fatalf("unmarshal YAML: %v\n%s", err, raw)
-	}
-	norm, ok := clashrender.NormalizeValue(doc).(map[string]any)
-	if !ok {
-		t.Fatalf("expected top-level YAML object, got %T", doc)
-	}
-	return norm
-}
+func TestClashProfilesCRUDAndValidation(t *testing.T) {
+	app, token, _ := newClashTestApp(t)
 
-func TestClashTemplateCRUDAndBuiltinOverrideReset(t *testing.T) {
-	app, token, subUser := newClashTestApp(t)
-
-	// Requires admin auth.
-	unauth := doAuthJSON(t, app.engine, http.MethodGet, "/api/admin/clash/templates", "", "")
-	if unauth.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated status = %d, want 401", unauth.Code)
-	}
-	userToken, err := app.auth.Issue(&subUser, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonAdmin := doAuthJSON(t, app.engine, http.MethodGet, "/api/admin/clash/templates", userToken, "")
-	if nonAdmin.Code != http.StatusForbidden {
-		t.Fatalf("non-admin status = %d, want 403", nonAdmin.Code)
-	}
-
-	// Initial GET templates returns unmodified meta-default and empty custom slice.
-	rec := doAuthJSON(t, app.engine, http.MethodGet, "/api/admin/clash/templates", token, "")
+	// Initially empty, returns default_template_yaml.
+	rec := doAuthJSON(t, app.engine, http.MethodGet, "/api/admin/clash/profiles", token, "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET templates status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var listRes struct {
-		Builtin []ClashBuiltinTemplate `json:"builtin"`
-		Custom  []model.ClashTemplate  `json:"custom"`
+	var listResp struct {
+		Profiles            []ClashProfileDTO `json:"profiles"`
+		DefaultTemplateYAML string            `json:"default_template_yaml"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &listRes); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
 	}
-	if len(listRes.Builtin) != 1 || listRes.Builtin[0].ID != "meta-default" || listRes.Builtin[0].IsModified || listRes.Builtin[0].Content != clashrender.DefaultMetaTemplate() {
-		t.Fatalf("unexpected builtin list: %+v", listRes.Builtin)
+	if len(listResp.Profiles) != 0 {
+		t.Fatalf("expected empty profiles initially, got %d", len(listResp.Profiles))
 	}
-	if listRes.Custom == nil || len(listRes.Custom) != 0 {
-		t.Fatalf("expected empty non-nil custom slice, got %#v", listRes.Custom)
-	}
-
-	// Update builtin meta-default rejects non-object YAML.
-	badBuiltin := doAuthJSON(t, app.engine, http.MethodPut, "/api/admin/clash/templates/meta-default", token, `{"content":"- just\n- a list\n"}`)
-	if badBuiltin.Code != http.StatusBadRequest {
-		t.Fatalf("invalid builtin YAML status=%d, want 400", badBuiltin.Code)
+	if !strings.Contains(listResp.DefaultTemplateYAML, "<countries>") {
+		t.Fatalf("expected default_template_yaml to contain <countries>")
 	}
 
-	// Update builtin meta-default override.
-	overrideTemplate := "mixed-port: 7899\nmode: Rule\nproxies: []\nproxy-groups:\n  - name: 自定义选择\n    type: select\n    proxies:\n      - <all>\n      - DIRECT\nrules:\n  - MATCH,自定义选择\n"
-	putBuiltinBody, _ := json.Marshal(map[string]string{"content": overrideTemplate})
-	putBuiltin := doAuthJSON(t, app.engine, http.MethodPut, "/api/admin/clash/templates/meta-default", token, string(putBuiltinBody))
-	if putBuiltin.Code != http.StatusOK {
-		t.Fatalf("PUT builtin status=%d body=%s", putBuiltin.Code, putBuiltin.Body.String())
+	// Reject empty name or invalid template YAML.
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/profiles", token, `{"name":"","template_yaml":"mixed-port: 7890"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty name, got %d", rec.Code)
 	}
-	var updatedBuiltin ClashBuiltinTemplate
-	if err := json.Unmarshal(putBuiltin.Body.Bytes(), &updatedBuiltin); err != nil {
-		t.Fatal(err)
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/profiles", token, `{"name":"bad","template_yaml":"- just-a-list"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-object template YAML, got %d", rec.Code)
 	}
-	if !updatedBuiltin.IsModified || updatedBuiltin.Content != overrideTemplate {
-		t.Fatalf("unexpected updated builtin: %+v", updatedBuiltin)
-	}
-
-	// Deleting builtin is rejected with 400.
-	delBuiltin := doAuthJSON(t, app.engine, http.MethodDelete, "/api/admin/clash/templates/meta-default", token, "")
-	if delBuiltin.Code != http.StatusBadRequest {
-		t.Fatalf("DELETE builtin status=%d, want 400", delBuiltin.Code)
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/profiles", token, `{"name":"bad-ovr","template_yaml":"mixed-port: 7890","override_yaml":"- not-an-object"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid override YAML, got %d", rec.Code)
 	}
 
-	// Resetting builtin removes override and restores factory template.
-	resetBuiltin := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/templates/meta-default/reset", token, "")
-	if resetBuiltin.Code != http.StatusOK {
-		t.Fatalf("RESET builtin status=%d body=%s", resetBuiltin.Code, resetBuiltin.Body.String())
-	}
-	var resetRes ClashBuiltinTemplate
-	if err := json.Unmarshal(resetBuiltin.Body.Bytes(), &resetRes); err != nil {
-		t.Fatal(err)
-	}
-	if resetRes.IsModified || resetRes.Content != clashrender.DefaultMetaTemplate() {
-		t.Fatalf("unexpected reset builtin: %+v", resetRes)
-	}
-
-	// Create custom template validates name & YAML top-level object.
-	if r := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/templates", token, `{"name":"  ","content":"mixed-port: 7890"}`); r.Code != http.StatusBadRequest {
-		t.Fatalf("empty name status=%d, want 400", r.Code)
-	}
-	if r := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/templates", token, `{"name":"bad","content":"just-a-string"}`); r.Code != http.StatusBadRequest {
-		t.Fatalf("scalar YAML status=%d, want 400", r.Code)
-	}
-
-	customYAML := "mixed-port: 7891\nmode: Rule\nproxies: []\nproxy-groups:\n  - name: MyProxy\n    type: select\n    proxies:\n      - <countries>\n      - <all>\n      - DIRECT\nrules:\n  - MATCH,MyProxy\n"
-	createBody, _ := json.Marshal(map[string]string{
-		"name":    "Custom Profile",
-		"content": customYAML,
-		"remark":  "personal rules",
-	})
-	createdRec := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/templates", token, string(createBody))
-	if createdRec.Code != http.StatusCreated {
-		t.Fatalf("POST custom template status=%d body=%s", createdRec.Code, createdRec.Body.String())
-	}
-	var createdTpl model.ClashTemplate
-	if err := json.Unmarshal(createdRec.Body.Bytes(), &createdTpl); err != nil {
-		t.Fatal(err)
-	}
-	if createdTpl.ID == 0 || createdTpl.Name != "Custom Profile" || createdTpl.Remark != "personal rules" {
-		t.Fatalf("unexpected created template: %+v", createdTpl)
-	}
-
-	// Resetting a custom template ID is rejected with 400.
-	if r := doAuthJSON(t, app.engine, http.MethodPost, fmt.Sprintf("/api/admin/clash/templates/%d/reset", createdTpl.ID), token, ""); r.Code != http.StatusBadRequest {
-		t.Fatalf("reset custom template status=%d, want 400", r.Code)
-	}
-
-	// Update custom template.
-	updateYAML := strings.ReplaceAll(customYAML, "7891", "7892")
-	updateBody, _ := json.Marshal(map[string]string{
-		"name":    "Custom Profile v2",
-		"content": updateYAML,
-		"remark":  "updated",
-	})
-	updatedRec := doAuthJSON(t, app.engine, http.MethodPut, fmt.Sprintf("/api/admin/clash/templates/%d", createdTpl.ID), token, string(updateBody))
-	if updatedRec.Code != http.StatusOK {
-		t.Fatalf("PUT custom template status=%d body=%s", updatedRec.Code, updatedRec.Body.String())
-	}
-	var updatedTpl model.ClashTemplate
-	if err := json.Unmarshal(updatedRec.Body.Bytes(), &updatedTpl); err != nil {
-		t.Fatal(err)
-	}
-	if updatedTpl.Name != "Custom Profile v2" || !strings.Contains(updatedTpl.Content, "7892") {
-		t.Fatalf("unexpected updated template: %+v", updatedTpl)
-	}
-
-	// Delete custom template.
-	delRec := doAuthJSON(t, app.engine, http.MethodDelete, fmt.Sprintf("/api/admin/clash/templates/%d", createdTpl.ID), token, "")
-	if delRec.Code != http.StatusOK {
-		t.Fatalf("DELETE custom template status=%d body=%s", delRec.Code, delRec.Body.String())
-	}
-	if r := doAuthJSON(t, app.engine, http.MethodDelete, fmt.Sprintf("/api/admin/clash/templates/%d", createdTpl.ID), token, ""); r.Code != http.StatusNotFound {
-		t.Fatalf("DELETE missing template status=%d, want 404", r.Code)
-	}
-}
-
-func TestClashDefaultAndUserConfigEndpoints(t *testing.T) {
-	app, token, subUser := newClashTestApp(t)
-
-	// Default config when unset.
-	getDef := doAuthJSON(t, app.engine, http.MethodGet, "/api/admin/clash/default-config", token, "")
-	if getDef.Code != http.StatusOK {
-		t.Fatalf("GET default-config status=%d body=%s", getDef.Code, getDef.Body.String())
-	}
-	var defCfg ClashConfig
-	if err := json.Unmarshal(getDef.Body.Bytes(), &defCfg); err != nil {
-		t.Fatal(err)
-	}
-	if defCfg.TemplateMode != "builtin" || defCfg.TemplateID != "meta-default" ||
-		defCfg.Options.CountryGroupMode != "select" || defCfg.Options.NodeList ||
-		defCfg.Options.AutoFlag || defCfg.Options.IPv4Prefer ||
-		defCfg.Routing.RuleProviders == nil || defCfg.Routing.Rules == nil {
-		t.Fatalf("unexpected initial default config: %+v", defCfg)
-	}
-
-	// Reject invalid default config (invalid country_group_mode / non-existent custom template).
-	if r := doAuthJSON(t, app.engine, http.MethodPut, "/api/admin/clash/default-config", token, `{"options":{"country_group_mode":"bogus"}}`); r.Code != http.StatusBadRequest {
-		t.Fatalf("invalid country_group_mode status=%d, want 400", r.Code)
-	}
-	if r := doAuthJSON(t, app.engine, http.MethodPut, "/api/admin/clash/default-config", token, `{"template_mode":"custom","template_id":"9999"}`); r.Code != http.StatusBadRequest {
-		t.Fatalf("missing custom template status=%d, want 400", r.Code)
-	}
-
-	// Save global default config.
-	putDefPayload := `{
-		"template_mode": "builtin",
-		"template_id": "meta-default",
-		"options": {
-			"node_list": false,
+	// Create valid unified profile.
+	createPayload := map[string]any{
+		"name":         "主力分流",
+		"remark":       "日常规则 + 自动国旗",
+		"template_yaml": listResp.DefaultTemplateYAML,
+		"options": map[string]any{
+			"node_list":          false,
 			"country_group_mode": "url-test",
-			"auto_flag": true,
-			"ipv4_prefer": true
+			"auto_flag":          true,
+			"ipv4_prefer":        true,
 		},
-		"routing": {
-			"rule_providers": [
-				{ "name": "openai", "behavior": "domain", "url": "https://example.com/openai.yaml", "group": "节点选择", "prepend": true }
-			],
-			"rules": [
-				{ "enabled": true, "value": "DOMAIN-SUFFIX,claude.ai,节点选择", "prepend": true }
-			]
-		},
-		"override_yaml": "log-level: debug"
-	}`
-	putDef := doAuthJSON(t, app.engine, http.MethodPut, "/api/admin/clash/default-config", token, putDefPayload)
-	if putDef.Code != http.StatusOK {
-		t.Fatalf("PUT default-config status=%d body=%s", putDef.Code, putDef.Body.String())
-	}
-	if err := json.Unmarshal(putDef.Body.Bytes(), &defCfg); err != nil {
-		t.Fatal(err)
-	}
-	if len(defCfg.Routing.RuleProviders) != 1 || !defCfg.Routing.RuleProviders[0].IsEnabled() {
-		t.Fatalf("expected normalized rule provider: %+v", defCfg.Routing.RuleProviders)
-	}
-
-	// User clash config defaults to inherit, effective == global default.
-	userPath := fmt.Sprintf("/api/admin/users/%d/clash-config", subUser.ID)
-	getUser := doAuthJSON(t, app.engine, http.MethodGet, userPath, token, "")
-	if getUser.Code != http.StatusOK {
-		t.Fatalf("GET user clash-config status=%d body=%s", getUser.Code, getUser.Body.String())
-	}
-	var userCfgRes UserClashConfigResponse
-	if err := json.Unmarshal(getUser.Body.Bytes(), &userCfgRes); err != nil {
-		t.Fatal(err)
-	}
-	if userCfgRes.Mode != "inherit" || userCfgRes.Effective.Options.CountryGroupMode != "url-test" || !userCfgRes.Effective.Options.AutoFlag {
-		t.Fatalf("unexpected inherited user config: %+v", userCfgRes)
-	}
-
-	// Save custom user clash config.
-	putUserPayload := `{
-		"mode": "custom",
-		"config": {
-			"template_mode": "builtin",
-			"template_id": "meta-default",
-			"options": {
-				"node_list": false,
-				"country_group_mode": "off",
-				"auto_flag": false,
-				"ipv4_prefer": false
-			},
-			"routing": {
-				"rule_providers": [],
-				"rules": [
-					{ "enabled": true, "value": "DOMAIN,custom.example.com,DIRECT", "prepend": true }
-				]
-			},
-			"override_yaml": "mixed-port: 7895"
-		}
-	}`
-	putUser := doAuthJSON(t, app.engine, http.MethodPut, userPath, token, putUserPayload)
-	if putUser.Code != http.StatusOK {
-		t.Fatalf("PUT user clash-config status=%d body=%s", putUser.Code, putUser.Body.String())
-	}
-	if err := json.Unmarshal(putUser.Body.Bytes(), &userCfgRes); err != nil {
-		t.Fatal(err)
-	}
-	if userCfgRes.Mode != "custom" || userCfgRes.Effective.Options.CountryGroupMode != "off" || userCfgRes.Effective.OverrideYAML != "mixed-port: 7895" {
-		t.Fatalf("unexpected custom user config: %+v", userCfgRes)
-	}
-
-	// Switch back to inherit -> effective switches back to global default.
-	putInherit := doAuthJSON(t, app.engine, http.MethodPut, userPath, token, `{"mode":"inherit","config":{}}`)
-	if putInherit.Code != http.StatusOK {
-		t.Fatalf("PUT user inherit status=%d body=%s", putInherit.Code, putInherit.Body.String())
-	}
-	if err := json.Unmarshal(putInherit.Body.Bytes(), &userCfgRes); err != nil {
-		t.Fatal(err)
-	}
-	if userCfgRes.Mode != "inherit" || userCfgRes.Effective.Options.CountryGroupMode != "url-test" {
-		t.Fatalf("unexpected reverted inherit config: %+v", userCfgRes)
-	}
-}
-
-func TestClashPreviewAPIWithPatchesSelectAndWarnings(t *testing.T) {
-	app, token, subUser := newClashTestApp(t)
-
-	// 400 on missing user_id or invalid config.
-	if r := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, `{}`); r.Code != http.StatusBadRequest {
-		t.Fatalf("missing user_id status=%d, want 400", r.Code)
-	}
-	badCfgBody := fmt.Sprintf(`{"user_id":%d,"config":{"mode":"custom","config":{"options":{"country_group_mode":"invalid"}}}}`, subUser.ID)
-	if r := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, badCfgBody); r.Code != http.StatusBadRequest {
-		t.Fatalf("invalid config status=%d, want 400", r.Code)
-	}
-
-	// 404 on unknown user_id.
-	if r := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, `{"user_id":99999}`); r.Code != http.StatusNotFound {
-		t.Fatalf("unknown user status=%d, want 404", r.Code)
-	}
-
-	// 422 on YAML/override render error.
-	badOverrideBody := fmt.Sprintf(`{"user_id":%d,"config":{"mode":"custom","config":{"override_yaml":"$patches:\n  - op: invalid-op\n    path: proxy-groups"}}}`, subUser.ID)
-	if r := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, badOverrideBody); r.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("invalid $patches op status=%d body=%s, want 422", r.Code, r.Body.String())
-	}
-
-	// Valid preview with $patches + $select + auto_flag + ipv4_prefer.
-	overrideYAML := `
-$patches:
-  - target: proxy-groups
-    op: upsert
-    position: start
-    match:
-      name: AI
-    value:
-      name: AI
-      type: select
-      proxies:
-        $select:
-          from: proxies
-          field: name
-          where:
-            name:
-              includes: US
-`
-	previewReq := map[string]any{
-		"user_id": subUser.ID,
-		"config": map[string]any{
-			"mode": "custom",
-			"config": map[string]any{
-				"template_mode": "builtin",
-				"template_id":   "meta-default",
-				"options": map[string]any{
-					"node_list":          false,
-					"country_group_mode": "select",
-					"auto_flag":          true,
-					"ipv4_prefer":        true,
+		"routing": map[string]any{
+			"rule_providers": []map[string]any{
+				{
+					"enabled":  true,
+					"name":     "OpenAI",
+					"behavior": "domain",
+					"url":      "https://example.com/openai.yaml",
+					"group":    "节点选择",
+					"prepend":  true,
 				},
-				"routing": map[string]any{
-					"rule_providers": []any{},
-					"rules": []any{
-						map[string]any{"enabled": true, "value": "DOMAIN-SUFFIX,openai.com,AI", "prepend": true},
-					},
+			},
+			"rules": []map[string]any{
+				{
+					"enabled": true,
+					"value":   "DOMAIN-SUFFIX,custom.test,DIRECT",
+					"prepend": false,
 				},
-				"override_yaml": overrideYAML,
 			},
 		},
+		"override_yaml": "log-level: debug\n",
 	}
-	payload, _ := json.Marshal(previewReq)
-	rec := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, string(payload))
+	bodyBytes, _ := json.Marshal(createPayload)
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/profiles", token, string(bodyBytes))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created ClashProfileDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created: %v", err)
+	}
+	if created.ID == 0 || created.Name != "主力分流" || created.Remark != "日常规则 + 自动国旗" {
+		t.Fatalf("unexpected created profile: %+v", created)
+	}
+	if !created.Options.AutoFlag || !created.Options.IPv4Prefer || created.Options.CountryGroupMode != "url-test" {
+		t.Fatalf("unexpected options: %+v", created.Options)
+	}
+	if len(created.Routing.RuleProviders) != 1 || len(created.Routing.Rules) != 1 {
+		t.Fatalf("unexpected routing: %+v", created.Routing)
+	}
+
+	// Get single profile.
+	rec = doAuthJSON(t, app.engine, http.MethodGet, fmt.Sprintf("/api/admin/clash/profiles/%d", created.ID), token, "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("preview status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("get status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var res clashPreviewResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
+	var fetched ClashProfileDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &fetched); err != nil {
+		t.Fatalf("unmarshal fetched: %v", err)
 	}
-	if res.ProxyCount != 2 || res.CountryGroupCount != 2 || len(res.Warnings) != 0 {
-		t.Fatalf("unexpected preview stats/warnings: proxy=%d country=%d warnings=%v", res.ProxyCount, res.CountryGroupCount, res.Warnings)
-	}
-	doc := parseYAMLDoc(t, res.YAML)
-	proxies := doc["proxies"].([]any)
-	firstProxy := proxies[0].(map[string]any)
-	if firstProxy["ip-version"] != "ipv4-prefer" {
-		t.Fatalf("expected ip-version=ipv4-prefer, got %#v", firstProxy)
-	}
-	groups := doc["proxy-groups"].([]any)
-	aiGroup := groups[0].(map[string]any)
-	if aiGroup["name"] != "AI" {
-		t.Fatalf("expected prepended AI group, got %#v", aiGroup)
-	}
-	members := aiGroup["proxies"].([]any)
-	if len(members) != 1 || !strings.Contains(fmt.Sprint(members[0]), "US Node") {
-		t.Fatalf("expected US Node selected into AI via $patches+$select, got %#v", members)
+	if fetched.Name != "主力分流" || fetched.OverrideYAML != "log-level: debug\n" {
+		t.Fatalf("unexpected fetched profile: %+v", fetched)
 	}
 
-	// Preview with node_list: true and routing/override produces warnings.
-	nodeListReq := map[string]any{
-		"user_id": subUser.ID,
-		"config": map[string]any{
-			"mode": "custom",
-			"config": map[string]any{
-				"options": map[string]any{"node_list": true},
-				"routing": map[string]any{
-					"rules": []any{map[string]any{"enabled": true, "value": "DOMAIN,a.com,DIRECT"}},
-				},
-				"override_yaml": "mixed-port: 7890",
-			},
-		},
+	// Update profile.
+	createPayload["name"] = "主力分流 v2"
+	createPayload["override_yaml"] = "log-level: warning\n"
+	bodyBytes, _ = json.Marshal(createPayload)
+	rec = doAuthJSON(t, app.engine, http.MethodPut, fmt.Sprintf("/api/admin/clash/profiles/%d", created.ID), token, string(bodyBytes))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	nodeListPayload, _ := json.Marshal(nodeListReq)
-	nodeListRec := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, string(nodeListPayload))
-	if nodeListRec.Code != http.StatusOK {
-		t.Fatalf("node_list preview status=%d body=%s", nodeListRec.Code, nodeListRec.Body.String())
+	var updated ClashProfileDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal updated: %v", err)
 	}
-	var nodeListRes clashPreviewResponse
-	if err := json.Unmarshal(nodeListRec.Body.Bytes(), &nodeListRes); err != nil {
-		t.Fatal(err)
+	if updated.Name != "主力分流 v2" || updated.OverrideYAML != "log-level: warning\n" {
+		t.Fatalf("unexpected updated profile: %+v", updated)
 	}
-	if len(nodeListRes.Warnings) != 1 || nodeListRes.ProxyCount != 2 {
-		t.Fatalf("expected node_list warning and 2 proxies, got %+v", nodeListRes)
+
+	// Delete profile & verify 404 afterwards.
+	rec = doAuthJSON(t, app.engine, http.MethodDelete, fmt.Sprintf("/api/admin/clash/profiles/%d", created.ID), token, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	nodeListDoc := parseYAMLDoc(t, nodeListRes.YAML)
-	if _, hasGroups := nodeListDoc["proxy-groups"]; hasGroups {
-		t.Fatalf("node_list preview must omit proxy-groups:\n%s", nodeListRes.YAML)
+	rec = doAuthJSON(t, app.engine, http.MethodGet, fmt.Sprintf("/api/admin/clash/profiles/%d", created.ID), token, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after delete, got %d", rec.Code)
 	}
 }
 
-func TestLiveClashSubscriptionRenderingModesAndFallbacks(t *testing.T) {
+func TestClashPreviewAPI(t *testing.T) {
 	app, token, subUser := newClashTestApp(t)
 
-	// Create a custom template.
-	customTemplateYAML := "mixed-port: 7899\nmode: Rule\nproxies: []\nproxy-groups:\n  - name: CustomMain\n    type: select\n    proxies:\n      - <all>\n      - DIRECT\nrules:\n  - MATCH,CustomMain\n"
-	createBody, _ := json.Marshal(map[string]string{
-		"name":    "Sub Custom",
-		"content": customTemplateYAML,
-	})
-	tplRec := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/templates", token, string(createBody))
-	if tplRec.Code != http.StatusCreated {
-		t.Fatalf("create template status=%d body=%s", tplRec.Code, tplRec.Body.String())
+	// Preview with neither profile_id nor profile -> bare nodes output.
+	rec := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, fmt.Sprintf(`{"user_id":%d}`, subUser.ID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bare preview status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var tpl model.ClashTemplate
-	if err := json.Unmarshal(tplRec.Body.Bytes(), &tpl); err != nil {
-		t.Fatal(err)
+	var bareResp clashPreviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &bareResp); err != nil {
+		t.Fatalf("unmarshal bare preview: %v", err)
+	}
+	if bareResp.ProxyCount != 2 || strings.Contains(bareResp.YAML, "proxy-groups:") {
+		t.Fatalf("expected 2 proxies and no proxy-groups in bare preview, got count=%d yaml=%s", bareResp.ProxyCount, bareResp.YAML)
 	}
 
-	// Default subscription for ?target=clash / clash-meta / clashmeta renders full profile.
-	for _, target := range []string{"clash", "clash-meta", "clashmeta"} {
-		rec := doAuthJSON(t, app.engine, http.MethodGet, "/api/sub/"+subUser.SubToken+"?target="+target, "", "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("target=%s status=%d body=%s", target, rec.Code, rec.Body.String())
-		}
-		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-			t.Fatalf("target=%s Cache-Control = %q, want no-store", target, got)
-		}
-		if got := rec.Header().Get("Content-Type"); !strings.Contains(got, "text/yaml") {
-			t.Fatalf("target=%s Content-Type = %q", target, got)
-		}
-		doc := parseYAMLDoc(t, rec.Body.String())
-		if _, ok := doc["proxy-groups"]; !ok {
-			t.Fatalf("target=%s expected full profile with proxy-groups:\n%s", target, rec.Body.String())
-		}
-		if _, ok := doc["rules"]; !ok {
-			t.Fatalf("target=%s expected full profile with rules:\n%s", target, rec.Body.String())
-		}
-	}
-
-	// &template=<custom_id> query override selects the custom template.
-	tplOverrideRec := doAuthJSON(t, app.engine, http.MethodGet, fmt.Sprintf("/api/sub/%s?target=clash&template=%d", subUser.SubToken, tpl.ID), "", "")
-	if tplOverrideRec.Code != http.StatusOK {
-		t.Fatalf("template override status=%d body=%s", tplOverrideRec.Code, tplOverrideRec.Body.String())
-	}
-	tplOverrideDoc := parseYAMLDoc(t, tplOverrideRec.Body.String())
-	if fmt.Sprint(tplOverrideDoc["mixed-port"]) != "7899" {
-		t.Fatalf("expected custom template mixed-port=7899, got %v", tplOverrideDoc["mixed-port"])
-	}
-
-	// Assign custom template to user, then delete it -> live subscription gracefully falls back to meta-default.
-	userCfgBody, _ := json.Marshal(map[string]any{
-		"mode": "custom",
-		"config": map[string]any{
-			"template_mode": "custom",
-			"template_id":   fmt.Sprintf("%d", tpl.ID),
+	// Draft preview with $patches / $select, auto_flag, and ipv4_prefer.
+	draftPayload := map[string]any{
+		"user_id": subUser.ID,
+		"profile": map[string]any{
+			"name":          "Draft",
+			"template_yaml": clashrender.DefaultMetaTemplate(),
 			"options": map[string]any{
+				"node_list":          false,
 				"country_group_mode": "select",
+				"auto_flag":          true,
+				"ipv4_prefer":        true,
 			},
 			"routing": map[string]any{
-				"rules": []any{
-					map[string]any{"enabled": true, "value": "DOMAIN,keep-me.example.com,DIRECT", "prepend": true},
+				"rule_providers": []any{},
+				"rules": []map[string]any{
+					{"enabled": true, "value": "DOMAIN-SUFFIX,preview.test,DIRECT", "prepend": true},
 				},
 			},
+			"override_yaml": "$patches:\n" +
+				"  - target: proxy-groups\n" +
+				"    op: upsert\n" +
+				"    position: start\n" +
+				"    match:\n" +
+				"      name: 美国优选\n" +
+				"    value:\n" +
+				"      name: 美国优选\n" +
+				"      type: select\n" +
+				"      proxies:\n" +
+				"        $select:\n" +
+				"          from: proxies\n" +
+				"          field: name\n" +
+				"          where:\n" +
+				"            name:\n" +
+				"              includes: US\n",
+		},
+	}
+	draftBytes, _ := json.Marshal(draftPayload)
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, string(draftBytes))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft preview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var draftResp clashPreviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &draftResp); err != nil {
+		t.Fatalf("unmarshal draft preview: %v", err)
+	}
+	if draftResp.ProxyCount != 2 || draftResp.CountryGroupCount != 2 {
+		t.Fatalf("unexpected stats: %+v", draftResp)
+	}
+	if !strings.Contains(draftResp.YAML, "🇺🇸 US Node") || !strings.Contains(draftResp.YAML, "ip-version: ipv4-prefer") {
+		t.Fatalf("expected auto_flag and ipv4_prefer in YAML:\n%s", draftResp.YAML)
+	}
+	if !strings.Contains(draftResp.YAML, "name: 美国优选") || !strings.Contains(draftResp.YAML, "DOMAIN-SUFFIX,preview.test,DIRECT") {
+		t.Fatalf("expected $patches/$select group and custom rule in YAML:\n%s", draftResp.YAML)
+	}
+
+	// Draft node_list=true with routing/override returns warning.
+	draftPayload["profile"].(map[string]any)["options"].(map[string]any)["node_list"] = true
+	draftBytes, _ = json.Marshal(draftPayload)
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, string(draftBytes))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("node_list preview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var nodeListResp clashPreviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &nodeListResp); err != nil {
+		t.Fatalf("unmarshal node_list preview: %v", err)
+	}
+	if len(nodeListResp.Warnings) == 0 {
+		t.Fatalf("expected warning when node_list=true with routing and override")
+	}
+
+	// Render-time override syntax error returns 422.
+	draftPayload["profile"].(map[string]any)["options"].(map[string]any)["node_list"] = false
+	draftPayload["profile"].(map[string]any)["override_yaml"] = "- bad-top-level-list"
+	draftBytes, _ = json.Marshal(draftPayload)
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, string(draftBytes))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for bad override YAML during preview, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Create a saved profile and preview by profile_id.
+	createBytes, _ := json.Marshal(map[string]any{
+		"name":          "SavedProfile",
+		"template_yaml": clashrender.DefaultMetaTemplate(),
+		"options": map[string]any{
+			"node_list":          false,
+			"country_group_mode": "off",
+			"auto_flag":          true,
+			"ipv4_prefer":        false,
 		},
 	})
-	if r := doAuthJSON(t, app.engine, http.MethodPut, fmt.Sprintf("/api/admin/users/%d/clash-config", subUser.ID), token, string(userCfgBody)); r.Code != http.StatusOK {
-		t.Fatalf("save user custom config status=%d body=%s", r.Code, r.Body.String())
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/profiles", token, string(createBytes))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create saved profile status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if r := doAuthJSON(t, app.engine, http.MethodDelete, fmt.Sprintf("/api/admin/clash/templates/%d", tpl.ID), token, ""); r.Code != http.StatusOK {
-		t.Fatalf("delete custom template status=%d body=%s", r.Code, r.Body.String())
-	}
+	var saved ClashProfileDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &saved)
 
-	fallbackRec := doAuthJSON(t, app.engine, http.MethodGet, "/api/sub/"+subUser.SubToken+"?target=clash", "", "")
-	if fallbackRec.Code != http.StatusOK {
-		t.Fatalf("deleted template fallback status=%d body=%s", fallbackRec.Code, fallbackRec.Body.String())
+	rec = doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/preview", token, fmt.Sprintf(`{"user_id":%d,"profile_id":%d}`, subUser.ID, saved.ID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("profile_id preview status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	fallbackDoc := parseYAMLDoc(t, fallbackRec.Body.String())
-	if fmt.Sprint(fallbackDoc["mixed-port"]) != "7890" {
-		t.Fatalf("expected fallback to meta-default mixed-port=7890, got %v", fallbackDoc["mixed-port"])
-	}
-	if !strings.Contains(fallbackRec.Body.String(), "DOMAIN,keep-me.example.com,DIRECT") {
-		t.Fatalf("expected user routing rule preserved on fallback:\n%s", fallbackRec.Body.String())
-	}
-
-	// ?target=clash-nodes, ?target=clash&nodes=1, ?target=clash&raw=1 always emit bare proxies: YAML.
-	for _, query := range []string{"target=clash-nodes", "target=clash&nodes=1", "target=clash&raw=1"} {
-		rec := doAuthJSON(t, app.engine, http.MethodGet, "/api/sub/"+subUser.SubToken+"?"+query, "", "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s status=%d body=%s", query, rec.Code, rec.Body.String())
-		}
-		doc := parseYAMLDoc(t, rec.Body.String())
-		if _, hasProxies := doc["proxies"]; !hasProxies {
-			t.Fatalf("%s missing proxies:\n%s", query, rec.Body.String())
-		}
-		if _, hasGroups := doc["proxy-groups"]; hasGroups {
-			t.Fatalf("%s must emit bare proxies only:\n%s", query, rec.Body.String())
-		}
-		if _, hasRules := doc["rules"]; hasRules {
-			t.Fatalf("%s must emit bare proxies only:\n%s", query, rec.Body.String())
-		}
-	}
-
-	// User config with node_list=true emits bare proxies: YAML on ?target=clash.
-	nodeListBody, _ := json.Marshal(map[string]any{
-		"mode": "custom",
-		"config": map[string]any{
-			"options": map[string]any{"node_list": true},
-		},
-	})
-	if r := doAuthJSON(t, app.engine, http.MethodPut, fmt.Sprintf("/api/admin/users/%d/clash-config", subUser.ID), token, string(nodeListBody)); r.Code != http.StatusOK {
-		t.Fatalf("save node_list config status=%d body=%s", r.Code, r.Body.String())
-	}
-	nlRec := doAuthJSON(t, app.engine, http.MethodGet, "/api/sub/"+subUser.SubToken+"?target=clash", "", "")
-	if nlRec.Code != http.StatusOK {
-		t.Fatalf("node_list sub status=%d body=%s", nlRec.Code, nlRec.Body.String())
-	}
-	nlDoc := parseYAMLDoc(t, nlRec.Body.String())
-	if _, hasProxies := nlDoc["proxies"]; !hasProxies {
-		t.Fatalf("node_list sub missing proxies:\n%s", nlRec.Body.String())
-	}
-	if _, hasGroups := nlDoc["proxy-groups"]; hasGroups {
-		t.Fatalf("node_list sub must omit proxy-groups:\n%s", nlRec.Body.String())
+	var savedPreview clashPreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &savedPreview)
+	if !strings.Contains(savedPreview.YAML, "🇺🇸 US Node") || strings.Contains(savedPreview.YAML, "name: 美国") {
+		t.Fatalf("expected auto_flag=true and country_group_mode=off, got:\n%s", savedPreview.YAML)
 	}
 }
 
-func TestSchemaMigrationV40CreatesClashTemplateAndUserClashConfig(t *testing.T) {
-	databaseFile := filepath.Join(t.TempDir(), "v40.db")
-	cfg := config.Default()
-	cfg.Database.DSN = databaseFile
-	cfg.Admin.Email = "admin"
-	cfg.Admin.Password = "test-password"
+func TestSubscriptionClashProfilesAndFallbacks(t *testing.T) {
+	app, token, subUser := newClashTestApp(t)
 
-	db, err := InitDB(cfg)
-	if err != nil {
-		t.Fatal(err)
+	// 1. Default ?target=clash without ?config= emits bare proxies: list.
+	rec := httptest.NewRecorder()
+	app.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sub/"+subUser.SubToken+"?target=clash", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("default clash status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if sqlDB, err := db.DB(); err == nil {
-		t.Cleanup(func() { _ = sqlDB.Close() })
+	if strings.Contains(rec.Body.String(), "proxy-groups:") {
+		t.Fatalf("expected bare proxies list without config param, got:\n%s", rec.Body.String())
+	}
+	var bareDoc map[string]any
+	if err := yaml.Unmarshal(rec.Body.Bytes(), &bareDoc); err != nil {
+		t.Fatalf("unmarshal bare YAML: %v", err)
+	}
+	if _, ok := bareDoc["proxies"]; !ok {
+		t.Fatalf("expected proxies key in bare YAML")
 	}
 
-	if !db.Migrator().HasTable(&model.ClashTemplate{}) {
-		t.Fatal("clash_templates table not created")
+	// 2. Create a ClashProfile and fetch via ?target=clash&config=<id>.
+	profilePayload, _ := json.Marshal(map[string]any{
+		"name":          "主力配置",
+		"template_yaml": clashrender.DefaultMetaTemplate(),
+		"options": map[string]any{
+			"node_list":          false,
+			"country_group_mode": "select",
+			"auto_flag":          true,
+			"ipv4_prefer":        false,
+		},
+		"routing": map[string]any{
+			"rule_providers": []any{},
+			"rules": []map[string]any{
+				{"enabled": true, "value": "DOMAIN-SUFFIX,profile.test,DIRECT", "prepend": true},
+			},
+		},
+	})
+	createRec := doAuthJSON(t, app.engine, http.MethodPost, "/api/admin/clash/profiles", token, string(profilePayload))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create profile status=%d body=%s", createRec.Code, createRec.Body.String())
 	}
-	if !db.Migrator().HasColumn(&model.User{}, "clash_config") {
-		t.Fatal("users.clash_config column not created")
+	var prof ClashProfileDTO
+	_ = json.Unmarshal(createRec.Body.Bytes(), &prof)
+
+	for _, qp := range []string{
+		fmt.Sprintf("?target=clash&config=%d", prof.ID),
+		fmt.Sprintf("?target=clash&profile=%d", prof.ID),
+		fmt.Sprintf("?target=clash-meta&template=%d", prof.ID),
+	} {
+		rec = httptest.NewRecorder()
+		app.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sub/"+subUser.SubToken+qp, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", qp, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "proxy-groups:") || !strings.Contains(rec.Body.String(), "DOMAIN-SUFFIX,profile.test,DIRECT") {
+			t.Fatalf("%s expected full Clash profile output, got:\n%s", qp, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "🇺🇸 US Node") {
+			t.Fatalf("%s expected auto-flagged node, got:\n%s", qp, rec.Body.String())
+		}
 	}
-	var mig model.SchemaMigration
-	if err := db.First(&mig, "version = ?", 40).Error; err != nil {
-		t.Fatalf("schema migration v40 not recorded: %v", err)
+
+	// 3. ?target=clash&config=<id>&nodes=1 and ?target=clash-nodes force bare proxies.
+	for _, qp := range []string{
+		fmt.Sprintf("?target=clash&config=%d&nodes=1", prof.ID),
+		fmt.Sprintf("?target=clash&config=%d&raw=1", prof.ID),
+		"?target=clash-nodes",
+	} {
+		rec = httptest.NewRecorder()
+		app.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sub/"+subUser.SubToken+qp, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d", qp, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "proxy-groups:") {
+			t.Fatalf("%s expected bare proxies without proxy-groups, got:\n%s", qp, rec.Body.String())
+		}
 	}
-	if mig.Dirty {
-		t.Fatal("schema migration v40 is dirty")
+
+	// 4. Non-existent ?config=9999 falls back cleanly to bare nodes.
+	rec = httptest.NewRecorder()
+	app.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sub/"+subUser.SubToken+"?target=clash&config=9999", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("missing config fallback status=%d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "proxy-groups:") || !strings.Contains(rec.Body.String(), "proxies:") {
+		t.Fatalf("expected missing config to fall back to bare proxies, got:\n%s", rec.Body.String())
+	}
+}
+
+func TestMigrateClashProfilesFromV40(t *testing.T) {
+	db := testDB(t)
+
+	// Legacy v40 setup: 1 custom template + builtin override + clash_default_config.
+	customTpl := model.ClashTemplate{
+		Name:    "机场分流模板",
+		Content: "mixed-port: 7891\nmode: Rule\nproxies: []\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies:\n      - <all>\nrules:\n  - MATCH,Proxy\n",
+		Remark:  "legacy custom",
+	}
+	mustCreate(t, db, &customTpl)
+
+	unusedTpl := model.ClashTemplate{
+		Name:    "极简模板",
+		Content: "mixed-port: 7892\nproxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n",
+		Remark:  "second template",
+	}
+	mustCreate(t, db, &unusedTpl)
+
+	defaultCfg := map[string]any{
+		"template_mode": "custom",
+		"template_id":   fmt.Sprintf("%d", customTpl.ID),
+		"options": map[string]any{
+			"node_list":          false,
+			"country_group_mode": "url-test",
+			"auto_flag":          true,
+			"ipv4_prefer":        true,
+		},
+		"routing": map[string]any{
+			"rule_providers": []any{},
+			"rules": []map[string]any{
+				{"enabled": true, "value": "DOMAIN-SUFFIX,migrated.test,DIRECT", "prepend": true},
+			},
+		},
+		"override_yaml": "log-level: info\n",
+	}
+	rawDefault, _ := json.Marshal(defaultCfg)
+	mustCreate(t, db, &model.Setting{Key: legacyClashDefaultConfigKey, Value: string(rawDefault)})
+
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return migrateClashProfiles(tx)
+	}); err != nil {
+		t.Fatalf("migrateClashProfiles: %v", err)
+	}
+
+	var migrated []model.ClashProfile
+	if err := db.Order("id ASC").Find(&migrated).Error; err != nil {
+		t.Fatalf("find migrated profiles: %v", err)
+	}
+	if len(migrated) != 2 {
+		t.Fatalf("expected 2 migrated profiles, got %d", len(migrated))
+	}
+
+	first := clashProfileToDTO(migrated[0])
+	if first.Name != "机场分流模板" || !strings.Contains(first.TemplateYAML, "mixed-port: 7891") || !first.Options.AutoFlag || len(first.Routing.Rules) != 1 {
+		t.Fatalf("unexpected first migrated profile: %+v", first)
+	}
+	second := clashProfileToDTO(migrated[1])
+	if second.Name != "极简模板" || !strings.Contains(second.TemplateYAML, "mixed-port: 7892") {
+		t.Fatalf("unexpected second migrated profile: %+v", second)
+	}
+
+	// Empty v40 DB should leave clash_profiles empty.
+	emptyDB := testDB(t)
+	if err := emptyDB.Transaction(func(tx *gorm.DB) error {
+		return migrateClashProfiles(tx)
+	}); err != nil {
+		t.Fatalf("migrateClashProfiles on empty db: %v", err)
+	}
+	var count int64
+	if err := emptyDB.Model(&model.ClashProfile{}).Count(&count).Error; err != nil {
+		t.Fatalf("count empty profiles: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 profiles on fresh DB, got %d", count)
 	}
 }
