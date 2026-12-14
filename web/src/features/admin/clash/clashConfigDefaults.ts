@@ -1,12 +1,17 @@
-import type { ClashConfig, ClashCustomRule, ClashRuleProvider } from '../../../types'
+import type {
+  ClashCustomRule,
+  ClashProfileInput,
+  ClashRuleProvider,
+} from '../../../types'
 
 export const MAX_CLASH_RULE_PROVIDERS = 50
 export const MAX_CLASH_RULES = 200
 
-export function createDefaultClashConfig(): ClashConfig {
+export function createDefaultClashProfileInput(defaultTemplateYaml = ''): ClashProfileInput {
   return {
-    template_mode: 'builtin',
-    template_id: 'meta-default',
+    name: '',
+    remark: '',
+    template_yaml: defaultTemplateYaml,
     options: {
       node_list: false,
       country_group_mode: 'select',
@@ -41,18 +46,20 @@ export function normalizeClashRule(item?: Partial<ClashCustomRule> | null): Clas
   }
 }
 
-export function normalizeClashConfig(input?: Partial<ClashConfig> | null): ClashConfig {
-  const defaults = createDefaultClashConfig()
+export function normalizeClashProfileInput(
+  input?: Partial<ClashProfileInput> | null,
+  fallbackTemplateYaml = '',
+): ClashProfileInput {
+  const defaults = createDefaultClashProfileInput(fallbackTemplateYaml)
   if (!input) return defaults
-  const mode = input.template_mode === 'custom' ? 'custom' : 'builtin'
-  const rawTemplateID = typeof input.template_id === 'string' ? input.template_id.trim() : ''
   const countryMode = input.options?.country_group_mode
   const normalizedCountryMode =
     countryMode === 'off' || countryMode === 'select' || countryMode === 'url-test' ? countryMode : 'select'
 
   return {
-    template_mode: mode,
-    template_id: rawTemplateID || (mode === 'builtin' ? 'meta-default' : ''),
+    name: typeof input.name === 'string' ? input.name : '',
+    remark: typeof input.remark === 'string' ? input.remark : '',
+    template_yaml: typeof input.template_yaml === 'string' ? input.template_yaml : fallbackTemplateYaml,
     options: {
       node_list: Boolean(input.options?.node_list),
       country_group_mode: normalizedCountryMode,

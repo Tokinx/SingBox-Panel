@@ -416,27 +416,6 @@ export interface RemoteConfig {
   inbounds?: InboundBrief[]
 }
 
-export interface ClashBuiltinTemplate {
-  id: string
-  name: string
-  content: string
-  is_modified: boolean
-}
-
-export interface ClashCustomTemplate {
-  id: number
-  name: string
-  content: string
-  remark: string
-  created_at: string
-  updated_at: string
-}
-
-export interface ClashTemplatesResponse {
-  builtin: ClashBuiltinTemplate[]
-  custom: ClashCustomTemplate[]
-}
-
 export type ClashCountryGroupMode = 'off' | 'select' | 'url-test'
 
 export interface ClashOptions {
@@ -466,18 +445,24 @@ export interface ClashRouting {
   rules: ClashCustomRule[]
 }
 
-export interface ClashConfig {
-  template_mode: 'builtin' | 'custom'
-  template_id: string
+export interface ClashProfileInput {
+  name: string
+  remark: string
+  template_yaml: string
   options: ClashOptions
   routing: ClashRouting
   override_yaml: string
 }
 
-export interface UserClashConfig {
-  mode: 'inherit' | 'custom'
-  config: ClashConfig
-  effective: ClashConfig
+export interface ClashProfile extends ClashProfileInput {
+  id: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ClashProfilesResponse {
+  profiles: ClashProfile[]
+  default_template_yaml: string
 }
 
 export interface ClashPreviewResponse {

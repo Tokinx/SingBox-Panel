@@ -1,25 +1,23 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Plus, Trash2 } from 'lucide-react'
-import { listClashTemplates } from '../../../api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { GripVertical, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import type {
-  ClashConfig,
   ClashCountryGroupMode,
   ClashCustomRule,
+  ClashProfileInput,
   ClashRuleProvider,
-  ClashTemplatesResponse,
 } from '../../../types'
 import { Alert, Button, Checkbox, Input, Segmented, Select, Switch } from '../../../ui'
 import {
   MAX_CLASH_RULE_PROVIDERS,
   MAX_CLASH_RULES,
-  normalizeClashConfig,
+  normalizeClashProfileInput,
 } from './clashConfigDefaults'
 import '../../../styles/clash.css'
 
 export interface ClashConfigEditorProps {
-  value: ClashConfig
-  onChange: (next: ClashConfig) => void
-  templates?: ClashTemplatesResponse | null
+  value: ClashProfileInput
+  onChange: (next: ClashProfileInput) => void
+  defaultTemplateYaml?: string
   disabled?: boolean
 }
 
@@ -29,95 +27,234 @@ const BEHAVIOR_OPTIONS: { value: ClashRuleProvider['behavior']; label: string }[
   { value: 'classical', label: 'classical' },
 ]
 
+function useRowReorder<T>(
+  items: T[],
+  onUpdate: (next: T[]) => void,
+  disabled: boolean,
+) {
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+
+  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
+  const dragRef = useRef<{
+    pointerId: number
+    sourceIndex: number
+    startY: number
+    clientY: number
+    moved: boolean
+    handle: HTMLElement
+  } | null>(null)
+  const dropIndexRef = useRef<number | null>(null)
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null)
+  const [dropIndex, setDropIndex] = useState<number | null>(null)
+
+  const moveRow = useCallback(
+    (from: number, to: number) => {
+      const current = itemsRef.current
+      if (from < 0 || from >= current.length || to < 0 || to >= current.length || from === to) {
+        return
+      }
+      const next = [...current]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      onUpdate(next)
+    },
+    [onUpdate],
+  )
+
+  const clearDrag = useCallback(() => {
+    const drag = dragRef.current
+    dragRef.current = null
+    dropIndexRef.current = null
+    if (
+      drag &&
+      typeof drag.handle.hasPointerCapture === 'function' &&
+      drag.handle.hasPointerCapture(drag.pointerId)
+    ) {
+      drag.handle.releasePointerCapture(drag.pointerId)
+    }
+    setDraggedIndex(null)
+    setDropIndex(null)
+  }, [])
+
+  useEffect(() => clearDrag, [clearDrag])
+
+  const computeDropIndex = useCallback((sourceIndex: number, clientY: number) => {
+    const current = itemsRef.current
+    const remainingIndices = current.map((_, idx) => idx).filter((idx) => idx !== sourceIndex)
+    let target = remainingIndices.length
+    for (let pos = 0; pos < remainingIndices.length; pos += 1) {
+      const el = rowRefs.current.get(remainingIndices[pos])
+      if (!el) continue
+      const rect = el.getBoundingClientRect()
+      if (clientY <= rect.top + rect.height / 2) {
+        target = pos
+        break
+      }
+    }
+    return target
+  }, [])
+
+  const onPointerDown = useCallback(
+    (event: React.PointerEvent<HTMLElement>, index: number) => {
+      if (disabled || dragRef.current || event.button !== 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.currentTarget.focus({ preventScroll: true })
+      if (typeof event.currentTarget.setPointerCapture === 'function') {
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Ignore synthetic jsdom pointer events without active pointer registration.
+        }
+      }
+      dragRef.current = {
+        pointerId: event.pointerId,
+        sourceIndex: index,
+        startY: event.clientY,
+        clientY: event.clientY,
+        moved: false,
+        handle: event.currentTarget,
+      }
+      dropIndexRef.current = null
+      setDropIndex(null)
+    },
+    [disabled],
+  )
+
+  const onPointerMove = useCallback(
+    (event: React.PointerEvent<HTMLElement>) => {
+      const drag = dragRef.current
+      if (!drag || event.pointerId !== drag.pointerId) return
+      event.preventDefault()
+      drag.clientY = event.clientY
+      if (!drag.moved && Math.abs(drag.clientY - drag.startY) < 4) return
+      drag.moved = true
+      setDraggedIndex(drag.sourceIndex)
+      const target = computeDropIndex(drag.sourceIndex, drag.clientY)
+      dropIndexRef.current = target
+      setDropIndex(target)
+    },
+    [computeDropIndex],
+  )
+
+  const onPointerUp = useCallback(
+    (event: React.PointerEvent<HTMLElement>) => {
+      const drag = dragRef.current
+      if (!drag || event.pointerId !== drag.pointerId) return
+      const targetIndex = dropIndexRef.current
+      clearDrag()
+      if (targetIndex !== null) {
+        moveRow(drag.sourceIndex, targetIndex)
+      }
+    },
+    [clearDrag, moveRow],
+  )
+
+  const onPointerCancel = useCallback(
+    (event: React.PointerEvent<HTMLElement>) => {
+      const drag = dragRef.current
+      if (!drag || event.pointerId !== drag.pointerId) return
+      clearDrag()
+    },
+    [clearDrag],
+  )
+
+  const dropIndicatorFor = useMemo(() => {
+    if (draggedIndex === null || dropIndex === null) return { index: null as number | null, after: false }
+    const remainingIndices = items.map((_, idx) => idx).filter((idx) => idx !== draggedIndex)
+    if (remainingIndices.length === 0) return { index: null, after: false }
+    if (dropIndex >= remainingIndices.length) {
+      return { index: remainingIndices[remainingIndices.length - 1], after: true }
+    }
+    return { index: remainingIndices[dropIndex], after: false }
+  }, [draggedIndex, dropIndex, items])
+
+  const setRowRef = useCallback((index: number, element: HTMLDivElement | null) => {
+    if (element) rowRefs.current.set(index, element)
+    else rowRefs.current.delete(index)
+  }, [])
+
+  const rowClassName = useCallback(
+    (index: number, base: string) => {
+      const classes = [base]
+      if (draggedIndex === index) classes.push('dragging')
+      if (dropIndicatorFor.index === index) {
+        classes.push(dropIndicatorFor.after ? 'sort-drop-after' : 'sort-drop-before')
+      }
+      return classes.join(' ')
+    },
+    [draggedIndex, dropIndicatorFor],
+  )
+
+  return {
+    setRowRef,
+    rowClassName,
+    moveRow,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onPointerCancel,
+  }
+}
+
 export function ClashConfigEditor({
   value,
   onChange,
-  templates: providedTemplates,
+  defaultTemplateYaml = '',
   disabled = false,
 }: ClashConfigEditorProps) {
-  const [loadedTemplates, setLoadedTemplates] = useState<ClashTemplatesResponse | null>(null)
-  const config = useMemo(() => normalizeClashConfig(value), [value])
+  const profile = useMemo(
+    () => normalizeClashProfileInput(value, defaultTemplateYaml),
+    [defaultTemplateYaml, value],
+  )
 
-  useEffect(() => {
-    if (providedTemplates !== undefined) return
-    const controller = new AbortController()
-    listClashTemplates(controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setLoadedTemplates(res)
+  const updateOptions = useCallback(
+    (patch: Partial<ClashProfileInput['options']>) => {
+      onChange({
+        ...profile,
+        options: {
+          ...profile.options,
+          ...patch,
+        },
       })
-      .catch(() => {
-        // Keep fallback default option when templates fail to load.
+    },
+    [onChange, profile],
+  )
+
+  const updateProviders = useCallback(
+    (nextProviders: ClashRuleProvider[]) => {
+      onChange({
+        ...profile,
+        routing: {
+          ...profile.routing,
+          rule_providers: nextProviders,
+        },
       })
-    return () => controller.abort()
-  }, [providedTemplates])
+    },
+    [onChange, profile],
+  )
 
-  const templates = providedTemplates ?? loadedTemplates
-
-  const templateOptions = useMemo(() => {
-    const builtin = templates?.builtin?.length
-      ? templates.builtin
-      : [{ id: 'meta-default', name: 'Clash.Meta 默认模板', content: '', is_modified: false }]
-    const custom = templates?.custom ?? []
-
-    const options = [
-      ...builtin.map((item) => ({
-        value: `builtin:${item.id}`,
-        label: `${item.name}（内置）`,
-      })),
-      ...custom.map((item) => ({
-        value: `custom:${item.id}`,
-        label: `${item.name}（自定义）`,
-      })),
-    ]
-
-    const currentKey = `${config.template_mode}:${config.template_id}`
-    if (config.template_id && !options.some((opt) => opt.value === currentKey)) {
-      options.push({
-        value: currentKey,
-        label: config.template_mode === 'custom'
-          ? `自定义模板 #${config.template_id}（已删除，将回退默认）`
-          : `${config.template_id}（内置）`,
+  const updateRules = useCallback(
+    (nextRules: ClashCustomRule[]) => {
+      onChange({
+        ...profile,
+        routing: {
+          ...profile.routing,
+          rules: nextRules,
+        },
       })
-    }
-    return options
-  }, [config.template_id, config.template_mode, templates])
+    },
+    [onChange, profile],
+  )
 
-  const selectedTemplateKey = `${config.template_mode}:${config.template_id || 'meta-default'}`
-
-  const updateOptions = (patch: Partial<ClashConfig['options']>) => {
-    onChange({
-      ...config,
-      options: {
-        ...config.options,
-        ...patch,
-      },
-    })
-  }
-
-  const updateProviders = (nextProviders: ClashRuleProvider[]) => {
-    onChange({
-      ...config,
-      routing: {
-        ...config.routing,
-        rule_providers: nextProviders,
-      },
-    })
-  }
-
-  const updateRules = (nextRules: ClashCustomRule[]) => {
-    onChange({
-      ...config,
-      routing: {
-        ...config.routing,
-        rules: nextRules,
-      },
-    })
-  }
+  const providerSort = useRowReorder(profile.routing.rule_providers, updateProviders, disabled)
+  const ruleSort = useRowReorder(profile.routing.rules, updateRules, disabled)
 
   const addProvider = () => {
-    if (config.routing.rule_providers.length >= MAX_CLASH_RULE_PROVIDERS) return
+    if (profile.routing.rule_providers.length >= MAX_CLASH_RULE_PROVIDERS) return
     updateProviders([
-      ...config.routing.rule_providers,
+      ...profile.routing.rule_providers,
       {
         enabled: true,
         name: '',
@@ -131,18 +268,18 @@ export function ClashConfigEditor({
 
   const patchProvider = (index: number, patch: Partial<ClashRuleProvider>) => {
     updateProviders(
-      config.routing.rule_providers.map((row, idx) => (idx === index ? { ...row, ...patch } : row)),
+      profile.routing.rule_providers.map((row, idx) => (idx === index ? { ...row, ...patch } : row)),
     )
   }
 
   const removeProvider = (index: number) => {
-    updateProviders(config.routing.rule_providers.filter((_, idx) => idx !== index))
+    updateProviders(profile.routing.rule_providers.filter((_, idx) => idx !== index))
   }
 
   const addRule = () => {
-    if (config.routing.rules.length >= MAX_CLASH_RULES) return
+    if (profile.routing.rules.length >= MAX_CLASH_RULES) return
     updateRules([
-      ...config.routing.rules,
+      ...profile.routing.rules,
       {
         enabled: true,
         value: '',
@@ -153,50 +290,66 @@ export function ClashConfigEditor({
 
   const patchRule = (index: number, patch: Partial<ClashCustomRule>) => {
     updateRules(
-      config.routing.rules.map((row, idx) => (idx === index ? { ...row, ...patch } : row)),
+      profile.routing.rules.map((row, idx) => (idx === index ? { ...row, ...patch } : row)),
     )
   }
 
   const removeRule = (index: number) => {
-    updateRules(config.routing.rules.filter((_, idx) => idx !== index))
+    updateRules(profile.routing.rules.filter((_, idx) => idx !== index))
   }
 
-  const nodeListActive = config.options.node_list
+  const nodeListActive = profile.options.node_list
 
   return (
     <div className="clash-editor">
       <section className="clash-card">
         <header className="clash-card-head">
           <div className="clash-card-title">
-            <h3>模板与基础选项</h3>
+            <h3>模板 YAML</h3>
+          </div>
+          {defaultTemplateYaml && (
+            <Button
+              size="small"
+              icon={<RotateCcw />}
+              disabled={disabled}
+              onClick={() => onChange({ ...profile, template_yaml: defaultTemplateYaml })}
+            >
+              恢复内置默认模板
+            </Button>
+          )}
+        </header>
+        <div className="clash-card-body">
+          <Input.TextArea
+            className="clash-code"
+            aria-label="模板 YAML"
+            rows={12}
+            spellCheck={false}
+            disabled={disabled}
+            placeholder="mixed-port: 7890"
+            value={profile.template_yaml}
+            onChange={(event) => onChange({ ...profile, template_yaml: event.target.value })}
+          />
+          <div className="clash-hint">
+            <span>占位符：</span>
+            <code>&lt;all&gt;</code>
+            <span>全部节点</span>
+            <code>&lt;countries&gt;</code>
+            <span>国家分组</span>
+            <code>&lt;hk&gt;</code>
+            <code>&lt;us&gt;</code>
+            <span>指定国家节点</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="clash-card">
+        <header className="clash-card-head">
+          <div className="clash-card-title">
+            <h3>订阅基础选项</h3>
           </div>
         </header>
         <div className="clash-card-body">
-          <div className="clash-field">
-            <label className="clash-field-label" htmlFor="clash-template-select">
-              基础模板
-            </label>
-            <Select
-              id="clash-template-select"
-              aria-label="Clash 模板"
-              disabled={disabled}
-              value={selectedTemplateKey}
-              options={templateOptions}
-              onChange={(selected: string) => {
-                const sep = selected.indexOf(':')
-                if (sep < 0) return
-                const mode = selected.slice(0, sep) === 'custom' ? 'custom' : 'builtin'
-                const id = selected.slice(sep + 1)
-                onChange({
-                  ...config,
-                  template_mode: mode,
-                  template_id: id,
-                })
-              }}
-            />
-          </div>
-
-          <div className="clash-options-grid">
+          <div className="clash-options-grid clash-options-grid-flush">
             <div className="clash-control-box">
               <span className="clash-field-label">输出模式</span>
               <Segmented<'full' | 'nodes'>
@@ -217,7 +370,7 @@ export function ClashConfigEditor({
               <span className="clash-field-label">国家分组</span>
               <Segmented<ClashCountryGroupMode>
                 aria-label="国家分组"
-                value={config.options.country_group_mode}
+                value={profile.options.country_group_mode}
                 onChange={(mode) => {
                   if (disabled) return
                   updateOptions({ country_group_mode: mode })
@@ -238,7 +391,7 @@ export function ClashConfigEditor({
                 </div>
                 <Switch
                   aria-label="自动补国旗"
-                  checked={config.options.auto_flag}
+                  checked={profile.options.auto_flag}
                   disabled={disabled}
                   onChange={(checked) => updateOptions({ auto_flag: checked })}
                 />
@@ -250,7 +403,7 @@ export function ClashConfigEditor({
                 </div>
                 <Switch
                   aria-label="IPv4 优先"
-                  checked={config.options.ipv4_prefer}
+                  checked={profile.options.ipv4_prefer}
                   disabled={disabled}
                   onChange={(checked) => updateOptions({ ipv4_prefer: checked })}
                 />
@@ -264,7 +417,7 @@ export function ClashConfigEditor({
               type="info"
               showIcon
               message="已启用「仅节点列表」模式"
-              description="当前仅输出 proxies 节点列表；基础模板、国家分组、Rule Providers、自定义规则与 YAML 覆写暂不参与渲染。"
+              description="当前仅输出 proxies 节点列表；模板 YAML、国家分组、Rule Providers、自定义规则与 YAML 覆写暂不参与渲染。"
             />
           )}
         </div>
@@ -275,24 +428,25 @@ export function ClashConfigEditor({
           <div className="clash-card-title">
             <h3>Rule Providers</h3>
             <span className="clash-card-count">
-              {config.routing.rule_providers.length} / {MAX_CLASH_RULE_PROVIDERS}
+              {profile.routing.rule_providers.length} / {MAX_CLASH_RULE_PROVIDERS}
             </span>
           </div>
           <Button
             size="small"
             icon={<Plus />}
-            disabled={disabled || config.routing.rule_providers.length >= MAX_CLASH_RULE_PROVIDERS}
+            disabled={disabled || profile.routing.rule_providers.length >= MAX_CLASH_RULE_PROVIDERS}
             onClick={addProvider}
           >
             添加 Rule Provider
           </Button>
         </header>
         <div className="clash-card-body clash-card-body-flush">
-          {config.routing.rule_providers.length === 0 ? (
+          {profile.routing.rule_providers.length === 0 ? (
             <div className="clash-row-empty">暂无 Rule Provider</div>
           ) : (
             <div className="clash-rows">
               <div className="clash-row clash-row-head clash-rp-grid" aria-hidden="true">
+                <span />
                 <span>启用</span>
                 <span>名称</span>
                 <span>行为</span>
@@ -301,68 +455,93 @@ export function ClashConfigEditor({
                 <span>顺序</span>
                 <span />
               </div>
-              {config.routing.rule_providers.map((provider, index) => (
-                <div className="clash-row clash-rp-grid" key={index} data-testid={`clash-rp-row-${index}`}>
-                  <div>
-                    <Switch
-                      size="small"
-                      aria-label={`启用 Rule Provider ${index + 1}`}
-                      checked={provider.enabled}
+              {profile.routing.rule_providers.map((provider, index) => (
+                  <div
+                    className={providerSort.rowClassName(index, 'clash-row clash-rp-grid')}
+                    key={index}
+                    ref={(el) => providerSort.setRowRef(index, el)}
+                    data-testid={`clash-rp-row-${index}`}
+                  >
+                    <button
+                      type="button"
+                      className="clash-drag-handle"
                       disabled={disabled}
-                      onChange={(checked) => patchProvider(index, { enabled: checked })}
+                      aria-label={`调整第 ${index + 1} 条 Rule Provider 顺序`}
+                      onDragStart={(event) => event.preventDefault()}
+                      onKeyDown={(event) => {
+                        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                          event.preventDefault()
+                          providerSort.moveRow(index, index + (event.key === 'ArrowUp' ? -1 : 1))
+                        }
+                      }}
+                      onPointerDown={(event) => providerSort.onPointerDown(event, index)}
+                      onPointerMove={providerSort.onPointerMove}
+                      onPointerUp={providerSort.onPointerUp}
+                      onPointerCancel={providerSort.onPointerCancel}
+                      onLostPointerCapture={providerSort.onPointerCancel}
+                    >
+                      <GripVertical />
+                    </button>
+                    <div>
+                      <Switch
+                        size="small"
+                        aria-label={`启用 Rule Provider ${index + 1}`}
+                        checked={provider.enabled}
+                        disabled={disabled}
+                        onChange={(checked) => patchProvider(index, { enabled: checked })}
+                      />
+                    </div>
+                    <Input
+                      aria-label={`Rule Provider 名称 ${index + 1}`}
+                      placeholder="名称（如 openai）"
+                      value={provider.name}
+                      disabled={disabled}
+                      onChange={(event) => patchProvider(index, { name: event.target.value })}
+                    />
+                    <Select
+                      aria-label={`Rule Provider 行为 ${index + 1}`}
+                      value={provider.behavior}
+                      disabled={disabled}
+                      options={BEHAVIOR_OPTIONS}
+                      onChange={(behavior: ClashRuleProvider['behavior']) =>
+                        patchProvider(index, { behavior })
+                      }
+                    />
+                    <Input
+                      aria-label={`Rule Provider URL ${index + 1}`}
+                      placeholder="https://example.com/rules.yaml"
+                      value={provider.url}
+                      disabled={disabled}
+                      spellCheck={false}
+                      onChange={(event) => patchProvider(index, { url: event.target.value })}
+                    />
+                    <Input
+                      aria-label={`Rule Provider 策略组 ${index + 1}`}
+                      placeholder="策略组（如 节点选择）"
+                      value={provider.group}
+                      disabled={disabled}
+                      onChange={(event) => patchProvider(index, { group: event.target.value })}
+                    />
+                    <div>
+                      <Checkbox
+                        aria-label={`前置 Rule Provider ${index + 1}`}
+                        checked={provider.prepend}
+                        disabled={disabled}
+                        onChange={(event) => patchProvider(index, { prepend: event.target.checked })}
+                      >
+                        前置
+                      </Checkbox>
+                    </div>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<Trash2 />}
+                      aria-label={`删除 Rule Provider ${index + 1}`}
+                      title="删除"
+                      disabled={disabled}
+                      onClick={() => removeProvider(index)}
                     />
                   </div>
-                  <Input
-                    aria-label={`Rule Provider 名称 ${index + 1}`}
-                    placeholder="名称（如 openai）"
-                    value={provider.name}
-                    disabled={disabled}
-                    onChange={(event) => patchProvider(index, { name: event.target.value })}
-                  />
-                  <Select
-                    aria-label={`Rule Provider 行为 ${index + 1}`}
-                    value={provider.behavior}
-                    disabled={disabled}
-                    options={BEHAVIOR_OPTIONS}
-                    onChange={(behavior: ClashRuleProvider['behavior']) =>
-                      patchProvider(index, { behavior })
-                    }
-                  />
-                  <Input
-                    aria-label={`Rule Provider URL ${index + 1}`}
-                    placeholder="https://example.com/rules.yaml"
-                    value={provider.url}
-                    disabled={disabled}
-                    spellCheck={false}
-                    onChange={(event) => patchProvider(index, { url: event.target.value })}
-                  />
-                  <Input
-                    aria-label={`Rule Provider 策略组 ${index + 1}`}
-                    placeholder="策略组（如 节点选择）"
-                    value={provider.group}
-                    disabled={disabled}
-                    onChange={(event) => patchProvider(index, { group: event.target.value })}
-                  />
-                  <div>
-                    <Checkbox
-                      aria-label={`前置 Rule Provider ${index + 1}`}
-                      checked={provider.prepend}
-                      disabled={disabled}
-                      onChange={(event) => patchProvider(index, { prepend: event.target.checked })}
-                    >
-                      前置
-                    </Checkbox>
-                  </div>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<Trash2 />}
-                    aria-label={`删除 Rule Provider ${index + 1}`}
-                    title="删除"
-                    disabled={disabled}
-                    onClick={() => removeProvider(index)}
-                  />
-                </div>
               ))}
             </div>
           )}
@@ -374,69 +553,95 @@ export function ClashConfigEditor({
           <div className="clash-card-title">
             <h3>自定义规则</h3>
             <span className="clash-card-count">
-              {config.routing.rules.length} / {MAX_CLASH_RULES}
+              {profile.routing.rules.length} / {MAX_CLASH_RULES}
             </span>
           </div>
           <Button
             size="small"
             icon={<Plus />}
-            disabled={disabled || config.routing.rules.length >= MAX_CLASH_RULES}
+            disabled={disabled || profile.routing.rules.length >= MAX_CLASH_RULES}
             onClick={addRule}
           >
             添加规则
           </Button>
         </header>
         <div className="clash-card-body clash-card-body-flush">
-          {config.routing.rules.length === 0 ? (
+          {profile.routing.rules.length === 0 ? (
             <div className="clash-row-empty">暂无自定义规则</div>
           ) : (
             <div className="clash-rows">
               <div className="clash-row clash-row-head clash-rule-grid" aria-hidden="true">
+                <span />
                 <span>启用</span>
                 <span>规则内容</span>
                 <span>顺序</span>
                 <span />
               </div>
-              {config.routing.rules.map((rule, index) => (
-                <div className="clash-row clash-rule-grid" key={index} data-testid={`clash-rule-row-${index}`}>
-                  <div>
-                    <Switch
-                      size="small"
-                      aria-label={`启用规则 ${index + 1}`}
-                      checked={rule.enabled}
+              {profile.routing.rules.map((rule, index) => (
+                  <div
+                    className={ruleSort.rowClassName(index, 'clash-row clash-rule-grid')}
+                    key={index}
+                    ref={(el) => ruleSort.setRowRef(index, el)}
+                    data-testid={`clash-rule-row-${index}`}
+                  >
+                    <button
+                      type="button"
+                      className="clash-drag-handle"
                       disabled={disabled}
-                      onChange={(checked) => patchRule(index, { enabled: checked })}
+                      aria-label={`调整第 ${index + 1} 条规则顺序`}
+                      onDragStart={(event) => event.preventDefault()}
+                      onKeyDown={(event) => {
+                        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                          event.preventDefault()
+                          ruleSort.moveRow(index, index + (event.key === 'ArrowUp' ? -1 : 1))
+                        }
+                      }}
+                      onPointerDown={(event) => ruleSort.onPointerDown(event, index)}
+                      onPointerMove={ruleSort.onPointerMove}
+                      onPointerUp={ruleSort.onPointerUp}
+                      onPointerCancel={ruleSort.onPointerCancel}
+                      onLostPointerCapture={ruleSort.onPointerCancel}
+                    >
+                      <GripVertical />
+                    </button>
+                    <div>
+                      <Switch
+                        size="small"
+                        aria-label={`启用规则 ${index + 1}`}
+                        checked={rule.enabled}
+                        disabled={disabled}
+                        onChange={(checked) => patchRule(index, { enabled: checked })}
+                      />
+                    </div>
+                    <Input
+                      className="mono"
+                      aria-label={`规则内容 ${index + 1}`}
+                      placeholder="DOMAIN-SUFFIX,openai.com,节点选择"
+                      value={rule.value}
+                      disabled={disabled}
+                      spellCheck={false}
+                      onChange={(event) => patchRule(index, { value: event.target.value })}
+                    />
+                    <div>
+                      <Checkbox
+                        aria-label={`前置规则 ${index + 1}`}
+                        checked={rule.prepend}
+                        disabled={disabled}
+                        onChange={(event) => patchRule(index, { prepend: event.target.checked })}
+                      >
+                        前置
+                      </Checkbox>
+                    </div>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<Trash2 />}
+                      aria-label={`删除规则 ${index + 1}`}
+                      title="删除"
+                      disabled={disabled}
+                      onClick={() => removeRule(index)}
                     />
                   </div>
-                  <Input
-                    className="mono"
-                    aria-label={`规则内容 ${index + 1}`}
-                    placeholder="DOMAIN-SUFFIX,openai.com,节点选择"
-                    value={rule.value}
-                    disabled={disabled}
-                    spellCheck={false}
-                    onChange={(event) => patchRule(index, { value: event.target.value })}
-                  />
-                  <div>
-                    <Checkbox
-                      aria-label={`前置规则 ${index + 1}`}
-                      checked={rule.prepend}
-                      disabled={disabled}
-                      onChange={(event) => patchRule(index, { prepend: event.target.checked })}
-                    >
-                      前置
-                    </Checkbox>
-                  </div>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<Trash2 />}
-                    aria-label={`删除规则 ${index + 1}`}
-                    title="删除"
-                    disabled={disabled}
-                    onClick={() => removeRule(index)}
-                  />
-                </div>
               ))}
             </div>
           )}
@@ -460,8 +665,8 @@ export function ClashConfigEditor({
             spellCheck={false}
             disabled={disabled}
             placeholder={'# 示例：\n# dns!:\n#   enable: true\n# +rules:\n#   - DOMAIN-SUFFIX,example.com,DIRECT'}
-            value={config.override_yaml}
-            onChange={(event) => onChange({ ...config, override_yaml: event.target.value })}
+            value={profile.override_yaml}
+            onChange={(event) => onChange({ ...profile, override_yaml: event.target.value })}
           />
           <div className="clash-hint">
             <span>支持语法：</span>

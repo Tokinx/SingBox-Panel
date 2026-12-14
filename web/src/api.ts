@@ -1,10 +1,9 @@
 import axios from 'axios'
 import type {
-  ClashBuiltinTemplate,
-  ClashConfig,
-  ClashCustomTemplate,
   ClashPreviewResponse,
-  ClashTemplatesResponse,
+  ClashProfile,
+  ClashProfileInput,
+  ClashProfilesResponse,
   ForwardNetwork,
   ForwardTargetType,
   Inbound,
@@ -25,7 +24,6 @@ import type {
   TrafficRange,
   TrafficSeries,
   User,
-  UserClashConfig,
   UserTrafficRange,
   UserTrafficSeries,
 } from './types'
@@ -682,41 +680,24 @@ export const restoreOneDriveBackup = (id: string) =>
 export const deleteOneDriveBackup = (id: string) =>
   http.delete<{ ok: boolean }>(`/api/admin/maintenance/onedrive/backups/${encodeURIComponent(id)}`).then((r) => r.data)
 
-// ---- admin: clash templates & subscription config ----
-export const listClashTemplates = (signal?: AbortSignal) =>
-  http.get<ClashTemplatesResponse>('/api/admin/clash/templates', { signal }).then((r) => r.data)
+// ---- admin: unified clash profiles & live subscription preview ----
+export const listClashProfiles = (signal?: AbortSignal) =>
+  http.get<ClashProfilesResponse>('/api/admin/clash/profiles', { signal }).then((r) => r.data)
 
-export const createClashTemplate = (body: { name: string; content: string; remark: string }) =>
-  http.post<ClashCustomTemplate>('/api/admin/clash/templates', body).then((r) => r.data)
+export const getClashProfile = (id: number, signal?: AbortSignal) =>
+  http.get<ClashProfile>(`/api/admin/clash/profiles/${id}`, { signal }).then((r) => r.data)
 
-export const updateClashTemplate = (
-  id: string | number,
-  body: { content: string } | { name: string; content: string; remark: string },
-) =>
-  http
-    .put<ClashBuiltinTemplate | ClashCustomTemplate>(`/api/admin/clash/templates/${encodeURIComponent(String(id))}`, body)
-    .then((r) => r.data)
+export const createClashProfile = (body: ClashProfileInput) =>
+  http.post<ClashProfile>('/api/admin/clash/profiles', body).then((r) => r.data)
 
-export const deleteClashTemplate = (id: string | number) =>
-  http.delete<{ ok: boolean }>(`/api/admin/clash/templates/${encodeURIComponent(String(id))}`).then((r) => r.data)
+export const updateClashProfile = (id: number, body: ClashProfileInput) =>
+  http.put<ClashProfile>(`/api/admin/clash/profiles/${id}`, body).then((r) => r.data)
 
-export const resetClashTemplate = (id: string) =>
-  http.post<ClashBuiltinTemplate>(`/api/admin/clash/templates/${encodeURIComponent(id)}/reset`).then((r) => r.data)
-
-export const getClashDefaultConfig = (signal?: AbortSignal) =>
-  http.get<ClashConfig>('/api/admin/clash/default-config', { signal }).then((r) => r.data)
-
-export const updateClashDefaultConfig = (body: ClashConfig) =>
-  http.put<ClashConfig>('/api/admin/clash/default-config', body).then((r) => r.data)
-
-export const getUserClashConfig = (userId: number, signal?: AbortSignal) =>
-  http.get<UserClashConfig>(`/api/admin/users/${userId}/clash-config`, { signal }).then((r) => r.data)
-
-export const updateUserClashConfig = (userId: number, body: { mode: 'inherit' | 'custom'; config: ClashConfig }) =>
-  http.put<UserClashConfig>(`/api/admin/users/${userId}/clash-config`, body).then((r) => r.data)
+export const deleteClashProfile = (id: number) =>
+  http.delete<{ ok: boolean }>(`/api/admin/clash/profiles/${id}`).then((r) => r.data)
 
 export const previewClashConfig = (
-  body: { user_id: number; config?: { mode: 'inherit' | 'custom'; config: ClashConfig } },
+  body: { user_id: number; profile_id?: number; profile?: ClashProfileInput },
   signal?: AbortSignal,
 ) =>
   http.post<ClashPreviewResponse>('/api/admin/clash/preview', body, { signal }).then((r) => r.data)
