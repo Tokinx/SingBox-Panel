@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/netip"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"github.com/goccy/go-yaml"
 	"gorm.io/gorm"
 
+	"github.com/tokinx/singbox-panel/internal/domain/clashrender"
 	"github.com/tokinx/singbox-panel/internal/domain/model"
 	"github.com/tokinx/singbox-panel/internal/domain/region"
 	"github.com/tokinx/singbox-panel/internal/domain/singbox"
@@ -82,8 +84,14 @@ func (a *App) handleSubscription(c *gin.Context) {
 	switch subFormat(c) {
 	case "sing-box", "singbox":
 		a.writeSingbox(c, nodes)
+	case "clash-nodes":
+		a.writeClashNodes(c, nodes)
 	case "clash", "clash-meta", "clashmeta":
-		a.writeClash(c, nodes)
+		if isTruthyQuery(c.Query("nodes")) || isTruthyQuery(c.Query("raw")) {
+			a.writeClashNodes(c, nodes)
+		} else {
+			a.writeClashProfile(c, &user, nodes)
+		}
 	case "shadowrocket":
 		a.writeShadowrocket(c, nodes)
 	case "surge":
@@ -1115,11 +1123,68 @@ func (a *App) writeSingbox(c *gin.Context, nodes []node) {
 	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
 }
 
-func (a *App) writeClash(c *gin.Context, nodes []node) {
+func isTruthyQuery(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) writeClashNodes(c *gin.Context, nodes []node) {
 	proxies, _ := clashProxies(nodes)
 	// Only the proxies array: rules/groups belong to the user's own config.
 	data, _ := marshalClashProxiesYAML(proxies)
+	c.Header("Cache-Control", "no-store")
 	c.Data(http.StatusOK, "text/yaml; charset=utf-8", data)
+}
+
+func (a *App) writeClashProfile(c *gin.Context, user *model.User, nodes []node) {
+	cfg := a.resolveUserEffectiveClashConfig(user)
+	if c != nil && c.Request != nil {
+		if tplOverride := strings.TrimSpace(c.Query("template")); tplOverride != "" {
+			if tplOverride == clashBuiltinMetaDefaultID {
+				cfg.TemplateMode = clashTemplateModeBuiltin
+				cfg.TemplateID = clashBuiltinMetaDefaultID
+			} else {
+				cfg.TemplateMode = clashTemplateModeCustom
+				cfg.TemplateID = tplOverride
+			}
+		}
+	}
+
+	templateYAML := a.resolveSubscriptionTemplateYAML(cfg)
+	proxies, _ := clashProxies(nodes)
+	res, err := clashrender.Render(clashrender.RenderInput{
+		Proxies:      proxies,
+		TemplateYAML: templateYAML,
+		Routing:      cfg.Routing,
+		OverrideYAML: cfg.OverrideYAML,
+		Options:      cfg.Options,
+	})
+	if err != nil {
+		log.Printf("clash subscription render failed (user=%v), falling back to builtin template: %v", userIDForLog(user), err)
+		res, err = clashrender.Render(clashrender.RenderInput{
+			Proxies:      proxies,
+			TemplateYAML: clashrender.DefaultMetaTemplate(),
+			Options:      cfg.Options,
+		})
+		if err != nil {
+			a.writeClashNodes(c, nodes)
+			return
+		}
+	}
+
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "text/yaml; charset=utf-8", []byte(res.YAML))
+}
+
+func userIDForLog(user *model.User) uint {
+	if user == nil {
+		return 0
+	}
+	return user.ID
 }
 
 // writeShadowrocket emits the YAML proxy list understood by Shadowrocket.

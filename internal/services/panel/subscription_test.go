@@ -136,7 +136,7 @@ func TestClashMetaExportAndDisplayNames(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
-	(&App{}).writeClash(ctx, []node{wgNode, sshNode, snellNode})
+	(&App{}).writeClashNodes(ctx, []node{wgNode, sshNode, snellNode})
 
 	var doc struct {
 		Proxies []map[string]any `yaml:"proxies"`

@@ -418,6 +418,13 @@ var applicationMigrations = []schemaMigration{
 			return nil
 		},
 	},
+	{
+		version: 40,
+		name:    "clash templates and user clash config",
+		up: func(tx *gorm.DB) error {
+			return tx.AutoMigrate(&model.ClashTemplate{}, &model.User{})
+		},
+	},
 }
 
 // migrationReplaySafe records whether an interrupted attempt of each migration
@@ -476,6 +483,7 @@ var migrationReplaySafe = map[uint]bool{
 	37: true,  // AutoMigrate adds server ipv6_mode and address_v6 columns
 	38: true,  // AutoMigrate adds user inbound_ipv6_ids column
 	39: true,  // no-op compatibility migration
+	40: true,  // AutoMigrate adds clash_templates table and user clash_config column
 }
 
 func migratePortForwards(db *gorm.DB) error {

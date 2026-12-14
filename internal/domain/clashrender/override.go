@@ -906,3 +906,24 @@ func ApplyYamlOverride(baseConfig map[string]any, overrideContent string) (map[s
 	}
 	return ApplyParsedOverride(baseConfig, overrideObj)
 }
+
+// ValidateTemplateYAML checks that content is non-empty YAML whose top-level value is an object.
+func ValidateTemplateYAML(content string) error {
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("模板内容不能为空")
+	}
+	_, err := parseYAMLObject(content, "模板 YAML 解析失败", "模板 YAML 顶层必须是对象")
+	return err
+}
+
+// ValidateOverrideYAML checks that non-empty override YAML parses as a top-level object.
+func ValidateOverrideYAML(content string) error {
+	if err := ValidateOverrideSize(content); err != nil {
+		return err
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+	_, err := parseYAMLObject(content, "覆写 YAML 解析失败", "覆写 YAML 顶层必须是对象")
+	return err
+}

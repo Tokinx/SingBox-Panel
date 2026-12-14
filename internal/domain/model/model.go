@@ -115,6 +115,9 @@ type User struct {
 	LastSubUA     string     `gorm:"size:255" json:"last_sub_ua"`
 	SubFetchCount int64      `gorm:"not null;default:0" json:"sub_fetch_count"`
 
+	// Per-user Clash.Meta subscription configuration override (JSON: {mode, config}).
+	ClashConfig JSONText `gorm:"type:text" json:"clash_config,omitempty"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -491,12 +494,22 @@ type CustomNodeSubscription struct {
 	UpdatedAt             time.Time              `json:"updated_at"`
 }
 
+// ClashTemplate stores an administrator-defined Clash.Meta configuration template.
+type ClashTemplate struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	Name      string    `gorm:"size:128;not null" json:"name"`
+	Content   string    `gorm:"type:text" json:"content"`
+	Remark    string    `gorm:"size:255" json:"remark"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // AllModels lists every entity for AutoMigrate.
 func AllModels() []any {
 	return []any{
 		&User{}, &UserNodeOrder{}, &Server{}, &Inbound{}, &Outbound{}, &RouteRule{}, &RuleSet{}, &Setting{}, &TrafficRecord{},
 		&CustomNodeSubscription{}, &CustomNode{}, &TrafficHourly{}, &SubscriptionFetch{}, &TrafficUserHourly{}, &UserTrafficIdentity{}, &TrafficReportCursor{}, &InboundTrafficIdentity{},
-		&PortForward{}, &TrafficForwardRecord{}, &TrafficForwardHourly{}, &ForwardTrafficIdentity{},
+		&PortForward{}, &TrafficForwardRecord{}, &TrafficForwardHourly{}, &ForwardTrafficIdentity{}, &ClashTemplate{},
 	}
 }
 
