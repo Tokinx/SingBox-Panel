@@ -1,7 +1,6 @@
 /* Users, external nodes, node assignment — Design A. */
 
 /* ---------- Page ---------- */
-.um-page { min-width: 0; }
 .um-strong { font-weight: 500; color: var(--console-ink); }
 .um-user { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .um-user-name { font-weight: 500; color: var(--console-ink); overflow-wrap: anywhere; }
@@ -18,9 +17,6 @@
 .um-user-link { text-decoration: none; }
 .um-user-link:focus-visible { outline: 2px solid var(--console-focus); outline-offset: 4px; border-radius: 2px; }
 .um-row-chevron { width: 15px; height: 15px; color: var(--console-faint); }
-.um-back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 18px; color: var(--console-muted); text-decoration: none; font-size: 13px; }
-.um-back:hover { color: var(--console-ink); }
-.um-back .lucide { width: 14px; height: 14px; }
 .um-user-detail .ui-page-title h1 { overflow-wrap: anywhere; }
 
 /* ---------- External nodes ---------- */
@@ -180,7 +176,6 @@
   .um-user-detail .ui-page-actions .ui-btn, .um-access-page-footer .ui-btn { height: var(--app-control-h); gap: 6px; padding: 0 10px; }
   .um-user-detail .ui-page-actions .ui-btn-icon-only { width: var(--app-control-h); padding: 0; }
   .um-user-detail .ui-btn .lucide { width: 14px; height: 14px; }
-  .um-user-detail .um-back { min-height: var(--app-control-h); margin-bottom: 10px; }
   .um-user-detail .sub-clients { grid-template-columns: minmax(0, 1fr); gap: 0; border: 1px solid var(--console-border); border-radius: var(--app-radius); overflow: clip; }
   .um-user-detail .sub-client { height: 52px; padding: 0 14px; border: 0; border-radius: 0; }
   .um-user-detail .sub-client + .sub-client { border-top: 1px solid var(--console-border); }

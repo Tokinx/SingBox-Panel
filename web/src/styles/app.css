@@ -60,6 +60,10 @@ a { color: inherit; }
 .app-route { min-width: 0; }
 
 /* ---------- Page primitives ---------- */
+.um-page { min-width: 0; }
+.um-back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 18px; color: var(--console-muted); text-decoration: none; font-size: 13px; white-space: nowrap; }
+.um-back:hover { color: var(--console-ink); }
+.um-back .lucide { width: 14px; height: 14px; flex: none; }
 .ui-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
 .ui-page-title { min-width: 0; }
 .ui-page-title h1 { margin: 0; font-size: 28px; line-height: 1.25; font-weight: 600; letter-spacing: -.6px; color: var(--console-ink); overflow-wrap: anywhere; }
@@ -139,6 +143,7 @@ a { color: inherit; }
   .app-account-name { max-width: 96px; padding: 0 8px; }
   .app-switch-name { max-width: 46vw; }
   .app-main { padding-top: 24px; }
+  .um-back { min-height: var(--app-control-h); margin-bottom: 10px; }
   .ui-page-head { align-items: flex-start; }
   .ui-page-title h1 { font-size: 24px; }
   .ui-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
