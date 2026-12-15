@@ -90,7 +90,7 @@ function TableRoot<T extends object>({
     const el = viewport.current
     if (!el) return
     const check = () => {
-      setScrollable(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
+      setScrollable(el.scrollWidth > el.clientWidth + 1 || (Boolean(scroll?.y) && el.scrollHeight > el.clientHeight + 1))
     }
     check()
     if (typeof ResizeObserver === 'undefined') return
@@ -175,7 +175,7 @@ function TableRoot<T extends object>({
         role={ariaLabel || scrollable ? 'region' : undefined}
         aria-label={ariaLabel || (scrollable ? '数据表格' : undefined)}
         tabIndex={scrollable ? 0 : undefined}
-        style={{ maxHeight: scroll?.y, overflow: 'auto' }}
+        style={scroll?.y ? { maxHeight: scroll.y, overflow: 'auto' } : { overflowX: 'auto', overflowY: 'hidden' }}
       >
         <table
           data-slot="table"

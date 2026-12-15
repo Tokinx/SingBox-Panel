@@ -38,7 +38,6 @@
 .settings-alert { margin-top: 12px; }
 .settings-cloud { margin-top: 32px; }
 .settings-count { margin-left: 8px; color: var(--console-faint); font-weight: 400; font-size: 13px; font-variant-numeric: tabular-nums; }
-.settings-files { max-height: 420px; overflow-y: auto; }
 .settings-file { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 12px 12px 20px; }
 .settings-file + .settings-file { border-top: 1px solid var(--console-border); }
 .settings-file:hover { background: var(--console-surface); }

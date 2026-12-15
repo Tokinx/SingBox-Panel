@@ -86,12 +86,6 @@ const nodeTypeLabel: Record<string, string> = {
   mixed: 'Mixed',
 }
 
-const MAX_VISIBLE_SUBSCRIPTIONS = 15
-// Measured heights include the action buttons, cell padding and sticky header.
-const MANAGEMENT_TABLE_ROW_HEIGHT = 53
-const MANAGEMENT_TABLE_HEAD_HEIGHT = 42
-const SUBSCRIPTION_TABLE_SCROLL_HEIGHT = MANAGEMENT_TABLE_HEAD_HEIGHT + MAX_VISIBLE_SUBSCRIPTIONS * MANAGEMENT_TABLE_ROW_HEIGHT
-
 type AccessKind = 'managed' | 'managed_ipv6' | 'forward' | 'custom'
 
 interface AccessNodeItem {
@@ -1650,11 +1644,7 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
             className="um-table"
             dataSource={subscriptions}
             tableLayout="fixed"
-            virtual={subscriptions.length > MAX_VISIBLE_SUBSCRIPTIONS}
-            scroll={{
-              x: 720,
-              y: subscriptions.length > MAX_VISIBLE_SUBSCRIPTIONS ? SUBSCRIPTION_TABLE_SCROLL_HEIGHT : undefined,
-            }}
+            scroll={{ x: 720 }}
             columns={[
               {
                 title: '名称',
@@ -1710,9 +1700,8 @@ export function CustomNodesPanel({ nodes, loading, error, onNodesChange }: {
             rowKey="id"
             className="um-table"
             dataSource={filteredNodes}
-            virtual={filteredNodes.length > 20}
             tableLayout="fixed"
-            scroll={{ x: 900, y: filteredNodes.length > 20 ? 560 : undefined }}
+            scroll={{ x: 900 }}
             columns={nodeColumns}
             onRow={(node) => ({
               className: 'um-clickable-row',
