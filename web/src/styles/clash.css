@@ -327,7 +327,7 @@
 
 .clash-bar-footer {
   position: sticky;
-  bottom: max(16px, env(safe-area-inset-bottom));
+  bottom: 0;
   z-index: 20;
   display: flex;
   flex-wrap: wrap;
@@ -335,15 +335,9 @@
   justify-content: space-between;
   gap: 12px;
   margin-top: 16px;
-  padding: 12px 18px;
-  border: 1px solid var(--console-border-strong);
-  border-radius: var(--app-radius);
-  background: var(--console-container);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 8%);
-}
-
-:root[data-console-theme='dark'] .clash-bar-footer {
-  box-shadow: 0 6px 24px rgb(0 0 0 / 36%);
+  padding: 14px 0 max(14px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--console-border);
+  background: var(--console-layout);
 }
 
 .clash-bar-preview-user {
@@ -554,9 +548,9 @@
   }
 
   .clash-bar-footer {
-    bottom: max(8px, env(safe-area-inset-bottom));
-    padding: 10px 12px;
     gap: 8px;
+    padding: 10px 0 max(10px, env(safe-area-inset-bottom));
+    margin-top: 12px;
   }
 
   .clash-bar-preview-user {
