@@ -124,10 +124,11 @@ function UserTraffic({ user }: { user: User }) {
 }
 
 export function SubscriptionHistory({ user, open, onClose }: { user: User | null; open: boolean; onClose: () => void }) {
+  const showUsage = Boolean(user?.has_usage_stats)
   return (
-    <Modal title={user ? `${user.email} · 使用记录` : ''} open={open} onCancel={onClose} footer={null} width={960} className="um-modal um-history-modal">
+    <Modal title={user ? `${user.email} · ${showUsage ? '使用记录' : '拉取记录'}` : ''} open={open} onCancel={onClose} footer={null} width={960} className="um-modal um-history-modal">
       {open && user && <>
-        <UserTraffic key={`traffic:${user.id}`} user={user} />
+        {showUsage && <UserTraffic key={`traffic:${user.id}`} user={user} />}
         <SubscriptionFetchHistory key={user.id} userID={user.id} />
       </>}
     </Modal>

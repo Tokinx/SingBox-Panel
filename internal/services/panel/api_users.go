@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/tokinx/singbox-panel/internal/domain/model"
+	"github.com/tokinx/singbox-panel/internal/domain/singbox"
 )
 
 var (
@@ -442,6 +444,44 @@ func (a *App) getUserAccess(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"access": access})
 }
 
+func (a *App) userHasUsageStats(user *model.User) (bool, error) {
+	since := time.Now().Add(-30*24*time.Hour).UTC().Truncate(time.Hour)
+	var recorded int64
+	if err := a.db.Model(&model.TrafficUserHourly{}).
+		Where("user_id = ? AND bucket >= ? AND (upload > 0 OR download > 0)", user.ID, since).
+		Limit(1).
+		Count(&recorded).Error; err != nil {
+		return false, err
+	}
+	if recorded > 0 {
+		return true, nil
+	}
+
+	var inbounds []model.Inbound
+	if len(user.InboundIDs) > 0 || len(user.InboundIPv6IDs) > 0 {
+		ids := make([]uint, 0, len(user.InboundIDs)+len(user.InboundIPv6IDs))
+		ids = append(ids, user.InboundIDs...)
+		ids = append(ids, user.InboundIPv6IDs...)
+		if err := a.db.Select("id", "type", "settings").Where("id IN ?", ids).Find(&inbounds).Error; err != nil {
+			return false, err
+		}
+	} else if len(user.ServerIDs) > 0 {
+		if err := a.db.Select("id", "type", "settings").Where("server_id IN ?", user.ServerIDs).Find(&inbounds).Error; err != nil {
+			return false, err
+		}
+	}
+	for i := range inbounds {
+		var settings singbox.InboundSettings
+		if len(inbounds[i].Settings) > 0 && json.Unmarshal(inbounds[i].Settings, &settings) != nil {
+			continue
+		}
+		if settings.UseMultiUser(string(inbounds[i].Type)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // getUser exposes a subscription link only through the admin-only detail route,
 // never in the user list or by changing the authenticated user's identity.
 func (a *App) getUser(c *gin.Context) {
@@ -459,10 +499,17 @@ func (a *App) getUser(c *gin.Context) {
 		}
 		return
 	}
+	a.flushTraffic()
+	hasUsageStats, err := a.userHasUsageStats(&user)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "暂时无法读取用户统计，请稍后重试"})
+		return
+	}
 	detail := struct {
 		model.User
 		SubFetches24h int64 `json:"sub_fetches_24h"`
-	}{User: user}
+		HasUsageStats bool  `json:"has_usage_stats"`
+	}{User: user, HasUsageStats: hasUsageStats}
 	if err := a.db.Model(&model.SubscriptionFetch{}).
 		Where("user_id = ? AND created_at >= ?", id, time.Now().Add(-24*time.Hour)).
 		Count(&detail.SubFetches24h).Error; err != nil {

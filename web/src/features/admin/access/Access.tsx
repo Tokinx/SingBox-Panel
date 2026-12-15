@@ -245,9 +245,10 @@ const AccessItem = memo(function AccessItem({ item, checked, ipv6Checked, disabl
 
 // The same assignment draft owns selection, ordering and per-user names.
 // Keep it mounted while switching views so none of those edits are lost.
-export function UserAccessEditor({ userId, onStateChange }: {
+export function UserAccessEditor({ userId, onStateChange, onSaved }: {
   userId: number
   onStateChange: (state: { dirty: boolean; saving: boolean }) => void
+  onSaved?: () => void
 }) {
   const [nodes, setNodes] = useState<CustomNode[]>([])
   const [servers, setServers] = useState<Server[]>([])
@@ -733,6 +734,7 @@ export function UserAccessEditor({ userId, onStateChange }: {
       setNodeOrder(access.node_order)
       setRenamingNode(null)
       message.success('已保存节点分配，更新客户端订阅后生效')
+      onSaved?.()
     } catch (e) {
       if (session === assignmentSessionRef.current) message.error(errMsg(e))
     } finally {

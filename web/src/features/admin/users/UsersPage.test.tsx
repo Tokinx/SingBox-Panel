@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../../App'
-import { createUser, getMe, getOverview, getServersMeta, getSubscriptionSync, getUser, getUserAccess, listClashProfiles, listUsers, listServers, listCustomNodes, previewClashConfig, resetSub, updateUserAccess, updateUser } from '../../../api'
+import { createUser, getMe, getOverview, getServersMeta, getSubscriptionSync, getUser, getUserAccess, getUserSubFetches, getUserTraffic, listClashProfiles, listUsers, listServers, listCustomNodes, previewClashConfig, resetSub, updateUserAccess, updateUser } from '../../../api'
 import type { CustomNode, UserAccess } from '../../../api'
 import { TooltipProvider } from '../../../components/ui/tooltip'
 import { ThemePreferenceProvider } from '../../../themePreference'
@@ -15,7 +15,7 @@ vi.mock('../../../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../api')>(),
   listUsers: vi.fn(), listServers: vi.fn(), listCustomNodes: vi.fn(), getMe: vi.fn(),
   getServersMeta: vi.fn(), getOverview: vi.fn(), createUser: vi.fn(),
-  getUser: vi.fn(), getUserAccess: vi.fn(), resetSub: vi.fn(), updateUserAccess: vi.fn(), updateUser: vi.fn(), getSubscriptionSync: vi.fn(),
+  getUser: vi.fn(), getUserAccess: vi.fn(), getUserSubFetches: vi.fn(), getUserTraffic: vi.fn(), resetSub: vi.fn(), updateUserAccess: vi.fn(), updateUser: vi.fn(), getSubscriptionSync: vi.fn(),
   listClashProfiles: vi.fn(), previewClashConfig: vi.fn(),
 }))
 vi.mock('../../../util', async (importOriginal) => ({ ...await importOriginal<typeof import('../../../util')>(), copyToClipboard: vi.fn() }))
@@ -70,6 +70,8 @@ beforeEach(() => {
   vi.mocked(resetSub).mockResolvedValue({ subscription_url: 'https://panel.example/sub/reset', sync: { apply_state: 'pending', pending_servers: 1, failed_servers: 0 } })
   vi.mocked(getSubscriptionSync).mockResolvedValue({ apply_state: 'applied', pending_servers: 0, failed_servers: 0 })
   vi.mocked(getUser).mockImplementation(async (id) => ({ user: id === 1 ? admin : alice, subscription_url: `https://panel.example/sub/user-${id}` }))
+  vi.mocked(getUserSubFetches).mockResolvedValue({ total: 0, until: '2026-12-15T00:00:00Z', ips: [] })
+  vi.mocked(getUserTraffic).mockResolvedValue({ range: '24h', step_seconds: 3600, timezone: 'UTC', upload: 0, download: 0, points: [], inbounds: [] })
   vi.mocked(getUserAccess).mockResolvedValue(structuredClone(access))
   vi.mocked(updateUserAccess).mockImplementation(async (id, body) => ({ ...body, user_id: id, server_wide: false }))
   vi.mocked(updateUser).mockImplementation(async (id, body) => ({ ...alice, email: body.email ?? alice.email, id }))
@@ -673,5 +675,39 @@ describe('editing a selected user subscription', () => {
         { node_type: 'managed_ipv6', node_id: 11 },
       ],
     }))
+  })
+
+  it('shows fetch history when user traffic cannot be tracked and usage history when available', async () => {
+    vi.mocked(getUser).mockResolvedValueOnce({
+      user: { ...alice, has_usage_stats: false },
+      subscription_url: 'https://panel.example/sub/user-2',
+    })
+    mount('/admin/users/2')
+    const fetchBtn = await screen.findByRole('button', { name: '拉取记录' })
+    expect(screen.queryByRole('button', { name: '使用记录' })).toBeNull()
+    fireEvent.click(fetchBtn)
+    const fetchDialog = await screen.findByRole('dialog', { name: 'alice · 拉取记录' })
+    expect(within(fetchDialog).queryByRole('heading', { name: '用量' })).toBeNull()
+    expect(getUserTraffic).not.toHaveBeenCalled()
+    await within(fetchDialog).findByText('暂无拉取记录')
+    fireEvent.click(within(fetchDialog).getAllByRole('button', { name: '关闭' })[0])
+
+    cleanup()
+    vi.clearAllMocks()
+    vi.mocked(listServers).mockResolvedValue([server])
+    vi.mocked(listCustomNodes).mockResolvedValue([external])
+    vi.mocked(getUserAccess).mockResolvedValue(structuredClone(access))
+    vi.mocked(getUserSubFetches).mockResolvedValue({ total: 0, until: '2026-12-15T00:00:00Z', ips: [] })
+    vi.mocked(getUserTraffic).mockResolvedValue({ range: '24h', step_seconds: 3600, timezone: 'UTC', upload: 128, download: 1024, points: [], inbounds: [] })
+    vi.mocked(getUser).mockResolvedValueOnce({
+      user: { ...alice, has_usage_stats: true },
+      subscription_url: 'https://panel.example/sub/user-2',
+    })
+    mount('/admin/users/2')
+    const usageBtn = await screen.findByRole('button', { name: '使用记录' })
+    fireEvent.click(usageBtn)
+    const usageDialog = await screen.findByRole('dialog', { name: 'alice · 使用记录' })
+    await within(usageDialog).findByRole('heading', { name: '用量' })
+    expect(getUserTraffic).toHaveBeenCalledWith(2, '24h', expect.any(AbortSignal))
   })
 })

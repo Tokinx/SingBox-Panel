@@ -23,6 +23,7 @@ export interface User {
   // Subscription activity is only present in admin responses.
   sub_fetches_24h?: number
   sub_ips_24h?: number
+  has_usage_stats?: boolean
   // Attributed traffic of the last 30 days (multi-user inbounds only).
   traffic_upload_30d?: number
   traffic_download_30d?: number

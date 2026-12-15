@@ -44,6 +44,12 @@ function Detail({ id }: { id: number }) {
     return () => controller.abort()
   }, [id, retry])
 
+  const refreshUser = useCallback(() => {
+    getUser(id)
+      .then((next) => setData(next))
+      .catch(() => {})
+  }, [id])
+
   const remove = () => {
     if (!data || draft.dirty || draft.saving) return
     Modal.confirm({
@@ -72,6 +78,8 @@ function Detail({ id }: { id: number }) {
     if (currentUser?.id === user.id) useAuth.getState().setUser(user)
   }
 
+  const hasUsageStats = Boolean(data?.user.has_usage_stats)
+
   return <div className="um-page sub-page um-user-detail">
     <Link to="/admin/users" className="um-back"><ArrowLeft /> 返回用户</Link>
     <RequestState loading={loading} error={error} hasData={!!data} onRetry={() => setRetry((value) => value + 1)}>
@@ -81,7 +89,7 @@ function Detail({ id }: { id: number }) {
           {currentUser?.id === id && <span>当前账号</span>}
           {!data.user.enabled ? <span>已停用</span> : data.user.expire_at && new Date(data.user.expire_at).getTime() <= Date.now() ? <span>已到期</span> : null}
         </>} actions={<>
-          <Button icon={<History />} onClick={() => setHistoryOpen(true)}>使用记录</Button>
+          <Button icon={<History />} onClick={() => setHistoryOpen(true)}>{hasUsageStats ? '使用记录' : '拉取记录'}</Button>
           <Button icon={<Pencil />} disabled={draft.saving} onClick={() => setEditing(true)}>编辑用户</Button>
           {data.user.role !== 'admin' && <Button type="text" icon={<Trash2 />} disabled={draft.dirty || draft.saving} title={draft.dirty ? '请先保存或撤销节点更改' : '删除用户'} aria-label="删除用户" onClick={remove} />}
         </>} />
@@ -89,7 +97,7 @@ function Detail({ id }: { id: number }) {
           <SubscriptionLinks url={data.subscription_url} userId={id} userEmail={data.user.email} pending={draft.dirty} />
           {currentUser?.id === id && <SubscriptionSyncStatus key={data.subscription_url} initial={resetSync} />}
         </Section>
-        <Section title="节点分配"><UserAccessEditor userId={id} onStateChange={setDraft} /></Section>
+        <Section title="节点分配"><UserAccessEditor userId={id} onStateChange={setDraft} onSaved={refreshUser} /></Section>
         {editing && <UserAccountDialog user={data.user} onClose={() => setEditing(false)} onSaved={savedAccount} />}
         <SubscriptionHistory user={data.user} open={historyOpen} onClose={() => setHistoryOpen(false)} />
       </>}

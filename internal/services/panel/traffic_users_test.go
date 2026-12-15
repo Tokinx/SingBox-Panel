@@ -301,3 +301,68 @@ func TestLiveTrafficStreamOmitsUsers(t *testing.T) {
 		}
 	}
 }
+
+func TestGetUserHasUsageStats(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	f := newUserTrafficFixture(t, model.ConfigModeManaged)
+	app := &App{db: f.db, cfg: config.PanelConfig{Timezone: "UTC"}}
+
+	fetchDetail := func(userID uint) bool {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/admin/users/"+jsonNumber(userID), nil)
+		c.Params = gin.Params{{Key: "id", Value: jsonNumber(userID)}}
+		app.getUser(c)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		var body struct {
+			User struct {
+				HasUsageStats bool `json:"has_usage_stats"`
+			} `json:"user"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.User.HasUsageStats
+	}
+
+	// Single-user inbound only -> cannot track per-user traffic.
+	singleUser := model.User{
+		Email: "single@example.com", Role: model.RoleUser, Enabled: true,
+		SubToken: "s-single", ProxyToken: "p-single",
+		InboundIDs: []uint{f.single.ID},
+	}
+	mustCreate(t, f.db, &singleUser)
+	if fetchDetail(singleUser.ID) {
+		t.Fatal("expected single-user only account to have has_usage_stats=false")
+	}
+
+	// Server-wide assignment on a server with a multi-user inbound -> true.
+	if !fetchDetail(f.alice.ID) {
+		t.Fatal("expected server-wide account with multi-user inbound to have has_usage_stats=true")
+	}
+
+	// Explicit multi-user inbound assignment -> true.
+	multiUser := model.User{
+		Email: "multi@example.com", Role: model.RoleUser, Enabled: true,
+		SubToken: "s-multi", ProxyToken: "p-multi",
+		InboundIDs: []uint{f.multi.ID},
+	}
+	mustCreate(t, f.db, &multiUser)
+	if !fetchDetail(multiUser.ID) {
+		t.Fatal("expected explicit multi-user account to have has_usage_stats=true")
+	}
+
+	// Historical per-user hourly traffic within 30d -> true even if no multi-user inbound is assigned.
+	mustCreate(t, f.db, &model.TrafficUserHourly{
+		ServerID:  f.server.ID,
+		InboundID: f.multi.ID,
+		UserID:    singleUser.ID,
+		Bucket:    time.Now().UTC().Truncate(time.Hour),
+		Download:  1024,
+	})
+	if !fetchDetail(singleUser.ID) {
+		t.Fatal("expected account with recent TrafficUserHourly rows to have has_usage_stats=true")
+	}
+}
