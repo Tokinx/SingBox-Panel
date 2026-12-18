@@ -28,7 +28,7 @@ export default function Login() {
       nav('/admin/servers')
     } catch (e) {
       message.error(errMsg(e))
-      loadMode()
+      loginMode().then(active => setMode(active ? 'passkey' : 'password')).catch(() => undefined)
     } finally {
       setLoading(false)
     }

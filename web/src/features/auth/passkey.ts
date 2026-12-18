@@ -5,26 +5,35 @@ import {
 import { passkeyStep } from '../../api'
 import type { User } from '../../types'
 
-type Challenge = { ticket: string } & (
+export type Challenge = { ticket: string } & (
   | { step: 'register'; options: { publicKey: PublicKeyCredentialCreationOptionsJSON } }
   | { step: 'verify' | 'confirm'; options: { publicKey: PublicKeyCredentialRequestOptionsJSON } }
 )
 type Login = { token: string; user: User }
 export type KeyAction = 'add' | 'remove' | 'disable'
 
-async function run<T extends Login | { ok: true }>(action: KeyAction | 'login', fields: object) {
-  if (!window.isSecureContext || !window.PublicKeyCredential) throw new Error('请用支持通行密钥的浏览器访问面板 HTTPS 域名')
-  const login = action === 'login'
-  let result = await passkeyStep<Challenge | T>(login, { action, ...fields })
-  while ('ticket' in result) {
-    const { ticket, step, options } = result
+async function respond({ ticket, step, options }: Challenge) {
+  try {
     const response = step === 'register'
       ? await startRegistration({ optionsJSON: options.publicKey })
       : await startAuthentication({ optionsJSON: options.publicKey })
-    result = await passkeyStep<Challenge | T>(login, { ticket, response })
+    return { ticket, response }
+  } catch (e) {
+    if (e instanceof Error && e.name === 'NotAllowedError') throw new Error('验证已取消或超时，请重试')
+    throw e
   }
-  return result
 }
 
-export const loginWithKey = () => run<Login>('login', {})
-export const manageKeys = (action: KeyAction, fields: object) => run<{ ok: true }>(action, fields)
+export async function loginWithKey() {
+  if (!window.isSecureContext || !window.PublicKeyCredential) throw new Error('请用支持通行密钥的浏览器访问面板 HTTPS 域名')
+  const challenge = await passkeyStep<Challenge>(true, { action: 'login' })
+  return passkeyStep<Login>(true, await respond(challenge))
+}
+
+export const beginManagement = (action: KeyAction, fields: object) =>
+  passkeyStep<Challenge>(false, { action, ...fields })
+
+// One browser prompt per user gesture. Never auto-start the next challenge.
+export async function advanceManagement(challenge: Challenge) {
+  return passkeyStep<Challenge | { ok: true }>(false, await respond(challenge))
+}
