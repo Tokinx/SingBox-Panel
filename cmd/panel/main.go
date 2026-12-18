@@ -42,6 +42,19 @@ func main() {
 		return
 	}
 
+	if flag.NArg() != 0 {
+		if flag.NArg() != 2 || flag.Arg(0) != "admin" || flag.Arg(1) != "reset-auth" {
+			log.Fatal("usage: singbox-panel [-config path] admin reset-auth")
+		}
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := panel.ResetAdminAuth(cfg); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cfg, err := loadRuntimeConfig(*cfgPath)
 	if err != nil {
 		log.Fatalf("config: %v", err)

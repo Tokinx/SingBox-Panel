@@ -24,6 +24,10 @@ import (
 // InitDB opens the configured database, migrates the schema, and seeds a
 // default group and the bootstrap admin.
 func InitDB(cfg config.PanelConfig) (*gorm.DB, error) {
+	return openPanelDB(cfg, true)
+}
+
+func openPanelDB(cfg config.PanelConfig, initialize bool) (*gorm.DB, error) {
 	var dial gorm.Dialector
 	var sqlitePath string
 	switch cfg.Database.Driver {
@@ -71,6 +75,9 @@ func InitDB(cfg config.PanelConfig) (*gorm.DB, error) {
 		sqlDB.SetMaxIdleConns(cfg.Database.MaxIdleConns)
 		sqlDB.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
 		sqlDB.SetConnMaxIdleTime(cfg.Database.ConnMaxIdleTime)
+	}
+	if !initialize {
+		return db, nil
 	}
 	if err := runSchemaMigrations(db, cfg.Database); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
