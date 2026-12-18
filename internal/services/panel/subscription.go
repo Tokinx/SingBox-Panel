@@ -148,8 +148,8 @@ func (a *App) gatherNodesWithError(user *model.User) ([]node, error) {
 	var out []node
 	var relayForwardsByServer map[uint][]model.PortForward
 	var relayServerIDs []uint
+	var forwards []model.PortForward
 	if len(user.ForwardIDs) > 0 {
-		var forwards []model.PortForward
 		if err := a.db.Where("id IN ? AND target_type = ? AND target_inbound_id > 0 AND enabled = ?",
 			user.ForwardIDs, model.ForwardTargetInbound, true).Order("id").Find(&forwards).Error; err != nil {
 			return nil, err
@@ -169,10 +169,27 @@ func (a *App) gatherNodesWithError(user *model.User) ([]node, error) {
 	allServerIDs := mergeServerIDs(user.ServerIDs, relayServerIDs)
 	if len(allServerIDs) > 0 {
 		var servers []model.Server
-		if err := a.db.Where("id IN ?", allServerIDs).Order("id").Find(&servers).Error; err != nil {
+		if err := a.db.Select("ID", "Name", "Region", "Address", "PublicIP", "PublicIPv6", "IPv6Mode", "AddressV6").
+			Where("id IN ?", allServerIDs).Order("id").Find(&servers).Error; err != nil {
 			return nil, err
 		}
 		applyServerOrder(a.db, servers)
+
+		byServer := make(map[uint][]model.Inbound)
+		if len(user.ServerIDs) > 0 {
+			var inbounds []model.Inbound
+			if err := a.db.Select("id", "server_id", "tag", "type", "listen_port", "settings").
+				Where("server_id IN ? AND enabled = ?", user.ServerIDs, true).Order("id").Find(&inbounds).Error; err != nil {
+				return nil, err
+			}
+			for _, ib := range inbounds {
+				byServer[ib.ServerID] = append(byServer[ib.ServerID], ib)
+			}
+		}
+		targets, err := loadForwardTargets(a.db, forwards)
+		if err != nil {
+			return nil, err
+		}
 
 		for i := range servers {
 			srv := &servers[i]
@@ -185,12 +202,8 @@ func (a *App) gatherNodesWithError(user *model.User) ([]node, error) {
 				continue
 			}
 			if user.HasServer(srv.ID) {
-				var inbounds []model.Inbound
-				if err := a.db.Where("server_id = ? AND enabled = ?", srv.ID, true).Order("id").Find(&inbounds).Error; err != nil {
-					return nil, err
-				}
 				first := len(out)
-				for _, ib := range inbounds {
+				for _, ib := range byServer[srv.ID] {
 					hasPrimary := host != "" && user.HasPrimaryInbound(srv.ID, ib.ID)
 					hasIPv6 := ipv6Host != "" && user.HasIPv6Inbound(srv.ID, ib.ID)
 					if !hasPrimary && !hasIPv6 {
@@ -236,7 +249,7 @@ func (a *App) gatherNodesWithError(user *model.User) ([]node, error) {
 			}
 			if host != "" {
 				if serverForwards := relayForwardsByServer[srv.ID]; len(serverForwards) > 0 {
-					fwdNodes, err := buildForwardedNodes(a.db, srv, host, serverForwards, user, true)
+					fwdNodes, err := targets.build(srv, host, serverForwards, user, true)
 					if err != nil {
 						return nil, err
 					}
@@ -249,7 +262,11 @@ func (a *App) gatherNodesWithError(user *model.User) ([]node, error) {
 	// Custom external nodes carry their own credentials (share link or the
 	// structured protocol fields), so no per-user derivation happens here.
 	var customs []model.CustomNode
-	if err := visibleCustomNodes(a.db).Where("enabled = ?", true).Order("sort_order, id").Find(&customs).Error; err != nil {
+	// Select authorized IDs and load their details in one SQLite snapshot.
+	// An IN subquery avoids bind limits and a second trip for all-user nodes.
+	ids := authorizedCustomNodeIDs(a.db, user.ID).Where("enabled = ?", true)
+	if err := a.db.Select("id", "all_users", "user_ids", "excluded_user_ids", "name", "link", "protocol", "address", "port", "params").
+		Where("id IN (?)", ids).Order("sort_order, id").Find(&customs).Error; err != nil {
 		return nil, err
 	}
 	for i := range customs {
@@ -884,22 +901,32 @@ func applyIPv6TLSServerName(st *singbox.InboundSettings, primaryHost, ipv6Host s
 }
 
 func buildForwardedNodes(db *gorm.DB, relaySrv *model.Server, relayHost string, forwards []model.PortForward, user *model.User, onlyAssigned bool) ([]node, error) {
+	targets, err := loadForwardTargets(db, forwards)
+	if err != nil {
+		return nil, err
+	}
+	return targets.build(relaySrv, relayHost, forwards, user, onlyAssigned)
+}
+
+type forwardTargets struct {
+	inbounds map[uint]model.Inbound
+	servers  map[uint]model.Server
+}
+
+func loadForwardTargets(db *gorm.DB, forwards []model.PortForward) (forwardTargets, error) {
 	inboundIDs := make([]uint, 0, len(forwards))
 	for _, f := range forwards {
 		if f.Enabled && f.TargetType == model.ForwardTargetInbound && f.TargetInboundID > 0 {
-			if onlyAssigned && (user == nil || !user.HasForward(f.ID)) {
-				continue
-			}
 			inboundIDs = append(inboundIDs, f.TargetInboundID)
 		}
 	}
 	inboundIDs = normalizedIDs(inboundIDs)
 	if len(inboundIDs) == 0 {
-		return nil, nil
+		return forwardTargets{}, nil
 	}
 	var targetInbounds []model.Inbound
 	if err := db.Where("id IN ? AND enabled = ?", inboundIDs, true).Find(&targetInbounds).Error; err != nil {
-		return nil, err
+		return forwardTargets{}, err
 	}
 	inboundByID := make(map[uint]model.Inbound, len(targetInbounds))
 	targetServerIDs := make([]uint, 0, len(targetInbounds))
@@ -912,13 +939,18 @@ func buildForwardedNodes(db *gorm.DB, relaySrv *model.Server, relayHost string, 
 	if len(targetServerIDs) > 0 {
 		var targetServers []model.Server
 		if err := db.Select("id", "name", "address", "public_ip", "region").Where("id IN ?", targetServerIDs).Find(&targetServers).Error; err != nil {
-			return nil, err
+			return forwardTargets{}, err
 		}
 		for _, s := range targetServers {
 			serverByID[s.ID] = s
 		}
 	}
 
+	return forwardTargets{inbounds: inboundByID, servers: serverByID}, nil
+}
+
+// Naming and duplicate detection remain local to each relay.
+func (targets forwardTargets) build(relaySrv *model.Server, relayHost string, forwards []model.PortForward, user *model.User, onlyAssigned bool) ([]node, error) {
 	type forwardedMeta struct {
 		node             node
 		targetServerName string
@@ -935,11 +967,11 @@ func buildForwardedNodes(db *gorm.DB, relaySrv *model.Server, relayHost string, 
 		if onlyAssigned && (user == nil || !user.HasForward(f.ID)) {
 			continue
 		}
-		targetIb, ok := inboundByID[f.TargetInboundID]
+		targetIb, ok := targets.inbounds[f.TargetInboundID]
 		if !ok || !targetIb.Enabled {
 			continue
 		}
-		targetSrv, ok := serverByID[targetIb.ServerID]
+		targetSrv, ok := targets.servers[targetIb.ServerID]
 		if !ok {
 			continue
 		}

@@ -123,6 +123,17 @@ func setID(ids []uint, id uint, present bool) []uint {
 	return normalizedIDs(out)
 }
 
+// Mirror CustomNode.HasUser using only the relevant JSON audience. Visibility
+// applies to both admin access and subscriptions, enabled only to subscriptions.
+func authorizedCustomNodeIDs(db *gorm.DB, userID uint) *gorm.DB {
+	return visibleCustomNodes(db.Model(&model.CustomNode{})).Select("id").
+		Where(`CASE WHEN all_users THEN
+      NOT EXISTS (SELECT 1 FROM json_each(custom_nodes.excluded_user_ids) WHERE value = ?)
+    ELSE
+      EXISTS (SELECT 1 FROM json_each(custom_nodes.user_ids) WHERE value = ?)
+    END`, userID, userID)
+}
+
 func effectiveUserAccess(db *gorm.DB, user *model.User) (userAccessResp, error) {
 	resp := userAccessResp{
 		UserID: user.ID, ServerIDs: []uint{}, InboundIDs: []uint{}, InboundIPv6IDs: []uint{},
@@ -160,14 +171,8 @@ func effectiveUserAccess(db *gorm.DB, user *model.User) (userAccessResp, error) 
 		}
 		resp.ForwardIDs = normalizedIDs(resp.ForwardIDs)
 	}
-	var nodes []model.CustomNode
-	if err := visibleCustomNodes(db).Order("sort_order, id").Find(&nodes).Error; err != nil {
+	if err := authorizedCustomNodeIDs(db, user.ID).Order("sort_order, id").Pluck("id", &resp.CustomNodeIDs).Error; err != nil {
 		return resp, err
-	}
-	for i := range nodes {
-		if nodes[i].HasUser(user.ID) {
-			resp.CustomNodeIDs = append(resp.CustomNodeIDs, nodes[i].ID)
-		}
 	}
 	var err error
 	resp.NodeOrder, err = orderedUserNodeOrderWithEndpoints(db, user.ID, resp.InboundIDs, resp.InboundIPv6IDs, resp.ForwardIDs, resp.CustomNodeIDs)
@@ -220,113 +225,70 @@ func canonicalUserNodeOrderWithEndpoints(db *gorm.DB, inboundIDs, inboundIPv6IDs
 		selectedIPv6[id] = true
 	}
 	unionInboundIDs := normalizedIDs(append(append([]uint(nil), inboundIDs...), inboundIPv6IDs...))
-	selectedInbounds := make(map[uint]model.Inbound, len(unionInboundIDs))
+	var inbounds []model.Inbound
 	if len(unionInboundIDs) > 0 {
-		var inbounds []model.Inbound
-		if err := db.Where("id IN ?", unionInboundIDs).Find(&inbounds).Error; err != nil {
+		if err := db.Select("id", "server_id").Where("id IN ?", unionInboundIDs).Order("id").Find(&inbounds).Error; err != nil {
 			return nil, err
 		}
-		for i := range inbounds {
-			selectedInbounds[inbounds[i].ID] = inbounds[i]
-		}
 	}
-	selectedForwards := make(map[uint]model.PortForward, len(forwardIDs))
+	var forwards []model.PortForward
 	if len(forwardIDs) > 0 {
-		var forwards []model.PortForward
-		if err := db.Where("id IN ? AND target_type = ? AND target_inbound_id > 0", forwardIDs, model.ForwardTargetInbound).
-			Find(&forwards).Error; err != nil {
+		if err := db.Select("id", "server_id").Where("id IN ? AND target_type = ? AND target_inbound_id > 0", forwardIDs, model.ForwardTargetInbound).Order("id").Find(&forwards).Error; err != nil {
 			return nil, err
 		}
-		for i := range forwards {
-			selectedForwards[forwards[i].ID] = forwards[i]
+	}
+	byServer := make(map[uint][]userNodeOrderItem)
+	var serverIDs []uint
+	add := func(serverID uint, kind string, id uint) {
+		if _, ok := byServer[serverID]; !ok {
+			serverIDs = append(serverIDs, serverID)
+		}
+		byServer[serverID] = append(byServer[serverID], userNodeOrderItem{NodeType: kind, NodeID: id})
+	}
+	for _, ib := range inbounds {
+		if selectedPrimary[ib.ID] {
+			add(ib.ServerID, userNodeTypeManaged, ib.ID)
+		}
+		if selectedIPv6[ib.ID] {
+			add(ib.ServerID, userNodeTypeManagedIPv6, ib.ID)
 		}
 	}
-	serverIDs := make([]uint, 0, len(selectedInbounds)+len(selectedForwards))
-	seenServers := make(map[uint]bool, len(selectedInbounds)+len(selectedForwards))
-	for _, ib := range selectedInbounds {
-		if !seenServers[ib.ServerID] {
-			seenServers[ib.ServerID] = true
-			serverIDs = append(serverIDs, ib.ServerID)
-		}
-	}
-	for _, fwd := range selectedForwards {
-		if !seenServers[fwd.ServerID] {
-			seenServers[fwd.ServerID] = true
-			serverIDs = append(serverIDs, fwd.ServerID)
-		}
+	for _, f := range forwards {
+		add(f.ServerID, userNodeTypeForward, f.ID)
 	}
 	if len(serverIDs) > 0 {
 		var servers []model.Server
-		if err := db.Where("id IN ?", serverIDs).Order("id").Find(&servers).Error; err != nil {
+		if err := db.Select("id").Where("id IN ?", serverIDs).Order("id").Find(&servers).Error; err != nil {
 			return nil, err
 		}
 		applyServerOrder(db, servers)
 		for _, server := range servers {
-			var serverInboundIDs []uint
-			for id, ib := range selectedInbounds {
-				if ib.ServerID == server.ID {
-					serverInboundIDs = append(serverInboundIDs, id)
-				}
+			out = append(out, byServer[server.ID]...)
+			delete(byServer, server.ID)
+		}
+	}
+	// Keep orphaned endpoints after known servers in global inbound/forward ID order.
+	if len(byServer) > 0 {
+		for _, ib := range inbounds {
+			if _, missing := byServer[ib.ServerID]; !missing {
+				continue
 			}
-			sort.Slice(serverInboundIDs, func(i, j int) bool { return serverInboundIDs[i] < serverInboundIDs[j] })
-			for _, id := range serverInboundIDs {
-				if selectedPrimary[id] {
-					out = append(out, userNodeOrderItem{NodeType: userNodeTypeManaged, NodeID: id})
-				}
-				if selectedIPv6[id] {
-					out = append(out, userNodeOrderItem{NodeType: userNodeTypeManagedIPv6, NodeID: id})
-				}
+			if selectedPrimary[ib.ID] {
+				out = append(out, userNodeOrderItem{NodeType: userNodeTypeManaged, NodeID: ib.ID})
 			}
-
-			var serverForwardIDs []uint
-			for id, fwd := range selectedForwards {
-				if fwd.ServerID == server.ID {
-					serverForwardIDs = append(serverForwardIDs, id)
-				}
+			if selectedIPv6[ib.ID] {
+				out = append(out, userNodeOrderItem{NodeType: userNodeTypeManagedIPv6, NodeID: ib.ID})
 			}
-			sort.Slice(serverForwardIDs, func(i, j int) bool { return serverForwardIDs[i] < serverForwardIDs[j] })
-			for _, id := range serverForwardIDs {
-				out = append(out, userNodeOrderItem{NodeType: userNodeTypeForward, NodeID: id})
+		}
+		for _, f := range forwards {
+			if _, missing := byServer[f.ServerID]; missing {
+				out = append(out, userNodeOrderItem{NodeType: userNodeTypeForward, NodeID: f.ID})
 			}
 		}
 	}
-	// A stale server reference should not normally exist, but retain valid
-	// nodes whose server row is missing rather than silently losing order.
-	seen := make(map[string]bool, len(out))
-	for _, item := range out {
-		seen[userNodeKey(item)] = true
-	}
-	var remainingInbounds []uint
-	for id := range selectedInbounds {
-		hasUnseenPrimary := selectedPrimary[id] && !seen[userNodeTypeManaged+":"+strconv.FormatUint(uint64(id), 10)]
-		hasUnseenIPv6 := selectedIPv6[id] && !seen[userNodeTypeManagedIPv6+":"+strconv.FormatUint(uint64(id), 10)]
-		if hasUnseenPrimary || hasUnseenIPv6 {
-			remainingInbounds = append(remainingInbounds, id)
-		}
-	}
-	sort.Slice(remainingInbounds, func(i, j int) bool { return remainingInbounds[i] < remainingInbounds[j] })
-	for _, id := range remainingInbounds {
-		if selectedPrimary[id] && !seen[userNodeTypeManaged+":"+strconv.FormatUint(uint64(id), 10)] {
-			out = append(out, userNodeOrderItem{NodeType: userNodeTypeManaged, NodeID: id})
-		}
-		if selectedIPv6[id] && !seen[userNodeTypeManagedIPv6+":"+strconv.FormatUint(uint64(id), 10)] {
-			out = append(out, userNodeOrderItem{NodeType: userNodeTypeManagedIPv6, NodeID: id})
-		}
-	}
-	var remainingForwards []uint
-	for id := range selectedForwards {
-		if !seen[userNodeTypeForward+":"+strconv.FormatUint(uint64(id), 10)] {
-			remainingForwards = append(remainingForwards, id)
-		}
-	}
-	sort.Slice(remainingForwards, func(i, j int) bool { return remainingForwards[i] < remainingForwards[j] })
-	for _, id := range remainingForwards {
-		out = append(out, userNodeOrderItem{NodeType: userNodeTypeForward, NodeID: id})
-	}
-
 	if len(customNodeIDs) > 0 {
 		var nodes []model.CustomNode
-		if err := visibleCustomNodes(db).Where("id IN ?", customNodeIDs).
+		if err := visibleCustomNodes(db).Select("id").Where("id IN ?", customNodeIDs).
 			Order("sort_order, id").Find(&nodes).Error; err != nil {
 			return nil, err
 		}
