@@ -955,6 +955,9 @@ export default function ServerDetail() {
   const getInboundTraffic = (ib: Inbound) => portTraffic.byId.get(ib.id) ?? portTraffic.byTag.get(ib.tag)
   const getForwardTraffic = (fwd: PortForward) => forwardTraffic.byId.get(fwd.id) ?? forwardTraffic.byTag.get(fwd.tag)
 
+  // Route params change before the next load effect clears the previous server.
+  // Never mount its charts or logs with the new server ID.
+  if (server && server.id !== sid) return <ServerDetailSkeleton />
   if (!server) {
     if (pageLoading) return <ServerDetailSkeleton />
     return <RequestState loading={false} error={loadError} hasData={false} onRetry={loadCurrentServer}><span /></RequestState>
@@ -1239,7 +1242,7 @@ export default function ServerDetail() {
     inbounds: inboundTable,
     forwards: forwardTable,
     rules: rulesTable,
-    logs: <Logs key={sid} serverId={sid} serverOnline={server.online} />,
+    logs: <Logs key={`logs-${sid}`} serverId={sid} serverOnline={server.online} />,
   }
 
   return (
@@ -1261,7 +1264,7 @@ export default function ServerDetail() {
       />
 
       <ServerTraffic
-        key={sid}
+        key={`traffic-${sid}`}
         serverId={sid}
         server={server}
         reloadKey={trafficReloadKey}

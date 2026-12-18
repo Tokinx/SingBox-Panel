@@ -2,15 +2,20 @@ import { StrictMode } from 'react'
 import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { getServersSummary } from '../api'
+import { getServer, getServerTraffic, getServersSummary, serverLogs } from '../api'
 import { useAuth } from '../store'
 import { useSSE } from '../useSSE'
 import Layout from '../components/Layout'
 import { ThemePreferenceProvider } from '../themePreference'
-import type { User } from '../types'
+import ServerDetail from '../features/admin/servers/ServerDetail'
+import { TooltipProvider } from '../components/ui/tooltip'
+import type { Server, User } from '../types'
 import { beginRotation, useAdminLiveSession, useServerLive, useServersSummary } from './adminLive'
 
-vi.mock('../api', () => ({ getServersSummary: vi.fn(), errMsg: String }))
+vi.mock('../api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../api')>(),
+  getServersSummary: vi.fn(), getServer: vi.fn(), getServerTraffic: vi.fn(), serverLogs: vi.fn(),
+}))
 vi.mock('../useSSE', () => ({ useSSE: vi.fn(() => ({ connected: false })) }))
 const sockets: FakeSocket[] = []
 class FakeSocket {
@@ -290,4 +295,34 @@ it('ignores a revoked socket waiting for rotation after logout and a new login',
   act(() => auth.logout())
   act(() => vi.advanceTimersByTime(60000))
   expect(sockets).toHaveLength(2)
+})
+
+it('releases the previous chart and log subscriptions when switching the real server detail route', async () => {
+  vi.stubGlobal('scrollTo', vi.fn())
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  vi.mocked(getServer).mockImplementation(async id => ({
+    server: { id, name: 'Mock ' + id, online: true, inbounds: [] } as unknown as Server,
+    rules_count: 0, install_command: '', public_url: '',
+  }))
+  vi.mocked(serverLogs).mockResolvedValue('')
+  vi.mocked(getServerTraffic).mockImplementation(() => new Promise(() => {}))
+  render(<MemoryRouter initialEntries={['/admin/servers/1/logs']}><ThemePreferenceProvider><TooltipProvider>
+    <Link to="/admin/servers/2/logs">next server</Link>
+    <Routes><Route element={<Layout />}>
+      <Route path="/admin/servers/:id/:section" element={<ServerDetail />} />
+      <Route path="/admin/users" element={<div>用户页</div>} />
+    </Route></Routes>
+  </TooltipProvider></ThemePreferenceProvider></MemoryRouter>)
+  await act(async () => {})
+  const ws = sockets[0]
+  act(() => { ws.open(); ws.emit('auth_ok') })
+  const topics = () => ws.sent[ws.sent.length - 1].subscriptions.map((t: { topic: string; server_id?: number }) => [t.topic, t.server_id])
+  expect(topics()).toEqual([['servers_summary', undefined], ['server_traffic', 1], ['server_logs', 1]])
+  await act(async () => { fireEvent.click(screen.getByText('next server')) })
+  expect(topics()).toEqual([['servers_summary', undefined], ['server_traffic', 2], ['server_logs', 2]])
+  await act(async () => { fireEvent.click(screen.getByRole('link', { name: '用户' })) })
+  expect(topics()).toEqual([])
+  expect(getServerTraffic).toHaveBeenCalledTimes(2)
+  expect(sockets).toHaveLength(1)
 })
