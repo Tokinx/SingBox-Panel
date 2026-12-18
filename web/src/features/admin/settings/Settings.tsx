@@ -42,9 +42,9 @@ function compareVersions(a: string, b: string): number {
 type SettingsView = 'version' | 'backup' | 'restore' | 'security'
 const VIEWS = [
   { key: 'version', label: '版本' },
+  { key: 'security', label: '安全' },
   { key: 'backup', label: '备份' },
   { key: 'restore', label: '恢复' },
-  { key: 'security', label: '登录安全' },
 ]
 
 export default function Settings() {

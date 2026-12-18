@@ -1046,7 +1046,7 @@ func (a *App) updateUser(c *gin.Context) {
 		columns = append(columns, "Email", "EmailNormalized")
 	}
 	if u.Role == model.RoleAdmin && req.Password != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请在登录安全中修改密码"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请在「设置 → 安全」中修改密码"})
 		return
 	}
 	accessChanged := false
