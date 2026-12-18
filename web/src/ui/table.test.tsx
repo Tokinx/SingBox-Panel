@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Table } from './table'
@@ -23,6 +24,24 @@ afterEach(() => {
 })
 
 describe('Table', () => {
+  it('ignores clicks from portals rendered by a row', () => {
+    const onClick = vi.fn()
+    render(
+      <Table
+        rowKey="id"
+        dataSource={[{ id: 1 }]}
+        columns={[{ title: '节点', render: () => (
+          <>节点 A{createPortal(<button>菜单项</button>, document.body)}</>
+        ) }]}
+        onRow={() => ({ onClick })}
+      />,
+    )
+    fireEvent.click(screen.getByText('菜单项'))
+    expect(onClick).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('节点 A'))
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
   it('sets scope, aria-sort, nowrap cell classes, and summary cell styles', () => {
     render(
       <Table

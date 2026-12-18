@@ -113,10 +113,15 @@ function TableRoot<T extends object>({
   })
   const items = windowed ? virtualizer.getVirtualItems() : []
   const row = (record: T, index: number) => {
-    const rowProps = onRow?.(record, index)
+    const { onClick, ...rowProps } = onRow?.(record, index) ?? {}
     return (
       <TableRow
         {...rowProps}
+        // Portal clicks bubble through React. Keep them out of row actions
+        // without blocking the document click Radix needs for dismissal.
+        onClick={onClick && ((event) => {
+          if (event.currentTarget.contains(event.target as Node)) onClick(event)
+        })}
         key={getKey(record, index)}
         data-index={index}
         data-row-key={getKey(record, index)}
