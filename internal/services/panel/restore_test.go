@@ -159,7 +159,9 @@ func TestRestoreReplacesDBAndSecret(t *testing.T) {
 	cfg := config.PanelConfig{Database: config.DatabaseConfig{Driver: "sqlite", DSN: dbPath}}
 	a := &App{cfg: cfg, db: live, version: "v1.0.0", cfgPath: cfgPath}
 
+	ws := liveSetup(t, a).login(t)
 	w := uploadRestore(t, a, archive)
+	liveClose(t, ws, 4401)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { manageKey, type KeyAction } from '../../auth/passkey'
 import { changePassword, errMsg, passkeySettings, type PasskeySettings } from '../../../api'
+import { beginRotation } from '../../../realtime/adminLive'
 import { useAuth } from '../../../store'
 import { Button, Form, Input, Modal, message } from '../../../ui'
 import { MODAL_SM } from '../../../ui/modal'
@@ -14,6 +15,7 @@ function PasswordSettings() {
     const fields = await form.validateFields()
     if (fields.next !== fields.confirm) return message.error('两次输入的新密码不一致')
     setBusy(true)
+    const finishRotation = beginRotation()
     try {
       const { token } = await changePassword(fields.current, fields.next)
       const { user, setAuth } = useAuth.getState()
@@ -23,6 +25,7 @@ function PasswordSettings() {
     } catch (e) {
       message.error(errMsg(e))
     } finally {
+      finishRotation()
       setBusy(false)
     }
   }
@@ -68,6 +71,7 @@ export default function LoginSecurity() {
   const submit = async () => {
     if (!action || busy) return
     setBusy(true)
+    const finishRotation = beginRotation()
     try {
       const fields = action === 'add' ? await form.validateFields() : { target }
       const { token: current, user, setAuth, logout } = useAuth.getState()
@@ -87,6 +91,7 @@ export default function LoginSecurity() {
       if (e && typeof e === 'object' && 'errorFields' in e) return
       message.error(errMsg(e))
     } finally {
+      finishRotation()
       setBusy(false)
     }
   }

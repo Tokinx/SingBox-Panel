@@ -313,6 +313,7 @@ func (a *App) createServer(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	a.adminLive.notify()
 	c.JSON(http.StatusOK, gin.H{
 		"server":          srv,
 		"install_command": a.newAgentInstallCommand(srv.ID),
@@ -444,6 +445,7 @@ func (a *App) updateServer(c *gin.Context) {
 		go a.refreshManagedInboundReferences(id)
 		go a.pushForwardsReferencingServer(id)
 	}
+	a.adminLive.notify()
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -552,6 +554,7 @@ func (a *App) deleteServer(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	a.adminLive.notify()
 	go a.refreshManagedRoutingTags(previousRoutingTags...)
 	a.refreshUserProxyAccess(forwardTargetServerIDs)
 	if a.hub != nil {

@@ -1017,6 +1017,7 @@ func (a *App) createUser(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	a.adminLive.notify()
 	provisioned, err := userProvisionedServerIDs(a.db, u)
 	if err != nil {
 		provisioned = u.ServerIDs
@@ -1150,11 +1151,15 @@ func (a *App) updateUser(c *gin.Context) {
 			return
 		}
 	}
+	if revokeSessions {
+		a.revokeCurrentVersion(id)
+	}
 	if err := a.db.First(&u, id).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	a.adminLive.notify()
 	newProvisionedServerIDs, err := userProvisionedServerIDs(a.db, &u)
 	if err != nil {
 		newProvisionedServerIDs = u.ServerIDs
@@ -1237,6 +1242,7 @@ func (a *App) deleteUser(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	a.adminLive.notify()
 	if a.hub != nil && a.hub.traffic != nil {
 		a.hub.traffic.dropUser(id)
 	}

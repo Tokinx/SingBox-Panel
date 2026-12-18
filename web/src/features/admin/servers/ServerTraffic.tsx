@@ -3,7 +3,7 @@ import { Grid, Segmented, Select, message } from '../../../ui'
 import { errMsg, getServerTraffic, isCanceledRequest } from '../../../api'
 import type { Server, TrafficPoint, TrafficRange, TrafficSeries } from '../../../types'
 import { formatBytes } from '../../../util'
-import { useSSE } from '../../../useSSE'
+import { useServerLive } from '../../../realtime/adminLive'
 import type { SSEMessage } from '../../../useSSE'
 import { Stats } from '../../../ui/Page'
 import '../../../styles/traffic-logs.css'
@@ -569,15 +569,14 @@ function LiveRateValue({ store, part }: { store: LiveRateStore; part: 'download'
   return <>↓ {rate(live.download)}</>
 }
 
-// LiveChart owns its own SSE subscription and rolling window so a 3s traffic
+// LiveChart owns its traffic subscription and rolling window so a 3s traffic
 // sample only re-renders this panel, never the historical chart or port table.
 const LiveChart = memo(function LiveChart({ serverId, rateStore }: { serverId: number; rateStore: LiveRateStore }) {
   const [livePoints, setLivePoints] = useState<TrafficPoint[]>([])
   const [sample, setSample] = useState<{ point: TrafficPoint; sampledAt: number } | null>(null)
   const [clock, setClock] = useState(() => performance.now())
-  const liveUrl = useMemo(() => `/api/admin/servers/${serverId}/traffic/live`, [serverId])
-
   const onSSEMessage = useCallback((msg: SSEMessage) => {
+    if (msg.kind === 'reset') { setLivePoints([]); setSample(null); return }
     if (msg.kind !== 'traffic' || !Number.isFinite(msg.ts)) return
     const date = new Date(msg.ts)
     if (Number.isNaN(date.getTime())) return
@@ -600,7 +599,7 @@ const LiveChart = memo(function LiveChart({ serverId, rateStore }: { serverId: n
     })
   }, [])
 
-  const { connected } = useSSE(liveUrl, true, onSSEMessage)
+  const { connected } = useServerLive('server_traffic', serverId, true, onSSEMessage)
 
   useEffect(() => {
     const timer = setInterval(() => setClock(performance.now()), 3000)

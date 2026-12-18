@@ -3,7 +3,7 @@ import { Link, MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate, 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppLayout from './Layout'
 import Logs from '../features/admin/logs/Logs'
-import { listServers, serverLogs, streamLogs } from '../api'
+import { getServersSummary, serverLogs, streamLogs } from '../api'
 import { ThemePreferenceProvider } from '../themePreference'
 import { TooltipProvider } from './ui/tooltip'
 import { useAuth } from '../store'
@@ -12,7 +12,7 @@ import { parseServerId, serverIdFromLocation } from '../serverNavigation'
 
 vi.mock('../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api')>(),
-  listServers: vi.fn(), serverLogs: vi.fn(), streamLogs: vi.fn(),
+  getServersSummary: vi.fn(), serverLogs: vi.fn(), streamLogs: vi.fn(),
 }))
 vi.mock('../useSSE', () => ({ useSSE: () => ({ connected: false }) }))
 
@@ -66,7 +66,8 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   useAuth.setState({ token: 'test', user: { role: 'admin', email: 'admin' } as User })
-  vi.mocked(listServers).mockResolvedValue(servers)
+  vi.stubGlobal('WebSocket', undefined)
+  vi.mocked(getServersSummary).mockResolvedValue({ servers, users_total: 0, latest_agent_version: '' })
   vi.mocked(serverLogs).mockResolvedValue('')
   vi.mocked(streamLogs).mockResolvedValue({ ok: true, output: '' })
 })

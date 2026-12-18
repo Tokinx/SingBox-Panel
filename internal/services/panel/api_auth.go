@@ -160,5 +160,6 @@ func (a *App) handleLogout(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
 	}
+	a.revokeCurrentVersion(uid)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

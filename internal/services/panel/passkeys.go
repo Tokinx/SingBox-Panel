@@ -368,6 +368,7 @@ func (a *App) completeKey(c *gin.Context, rp *wa.WebAuthn, u model.User, o keyOw
 		a.finishLogin(c, u)
 		return
 	}
+	a.adminLive.RevokeUser(u.ID, u.TokenVersion+1)
 	log.Printf("admin %d passkey %s", u.ID, f.action)
 	if f.action == "add" {
 		// Keep the enrolling browser signed in. All previous tokens are revoked.

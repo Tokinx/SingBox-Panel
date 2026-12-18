@@ -7,10 +7,10 @@ import {
   Search,
   ArrowUpToLine,
 } from 'lucide-react'
-import { errMsg, isCanceledRequest, listServers, serverLogs, streamLogs } from '../../../api'
-import type { Server } from '../../../types'
+import { errMsg, isCanceledRequest, getServersSummary, serverLogs, streamLogs } from '../../../api'
+import type { ServerSummary } from '../../../types'
 import { parseServerId } from '../../../serverNavigation'
-import { useSSE } from '../../../useSSE'
+import { useServerLive } from '../../../realtime/adminLive'
 import { useSearchParams } from 'react-router-dom'
 import type { SSEMessage } from '../../../useSSE'
 import { copyToClipboard } from '../../../util'
@@ -288,7 +288,7 @@ function formatUpdatedAt(value: number | null) {
 // Logs renders one node's native sing-box log stream. With serverId fixed (server
 // detail tab) the node selector is hidden.
 export default function Logs({ serverId, serverOnline }: { serverId?: number; serverOnline?: boolean } = {}) {
-  const [servers, setServers] = useState<Server[]>([])
+  const [servers, setServers] = useState<ServerSummary[]>([])
   const [params, setParams] = useSearchParams()
   const requestedId = parseServerId(params.get('server'))
   const sid = serverId ?? (servers.some((server) => server.id === requestedId) ? requestedId : null)
@@ -323,10 +323,10 @@ export default function Logs({ serverId, serverOnline }: { serverId?: number; se
       return
     }
     const controller = new AbortController()
-    listServers(controller.signal)
+    getServersSummary(controller.signal)
       .then((s) => {
         if (controller.signal.aborted) return
-        setServers(s)
+        setServers(s.servers)
       })
       .catch((e) => {
         if (!controller.signal.aborted) message.error(errMsg(e))
@@ -407,10 +407,6 @@ export default function Logs({ serverId, serverOnline }: { serverId?: number; se
     replayRef.current = null
   }, [])
 
-  // SSE live log streaming: connect to the same SSE endpoint and filter for
-  // kind === "log" messages. The agent-side native log follower is started/stopped
-  // via the streamLogs API call below.
-  const liveUrl = sid ? `/api/admin/servers/${sid}/traffic/live` : ''
   const flushLiveLines = useCallback(() => {
     if (streamStartPendingRef.current) return
     if (liveFlushTimerRef.current) return
@@ -446,19 +442,29 @@ export default function Logs({ serverId, serverOnline }: { serverId?: number; se
     }, 100)
   }, [])
   const onSSEMessage = useCallback((msg: SSEMessage) => {
+    if (msg.kind === 'log_error') {
+      message.error('无法启动实时日志，请检查节点连接')
+      setLive(false)
+      return
+    }
     if (msg.kind !== 'log' || !msg.data) return
     const logEvt = msg.data as { level: string; msg: string }
     pendingLiveLinesRef.current.push(...logEvt.msg.split('\n').filter((raw) => raw.trim().length > 0))
     flushLiveLines()
   }, [flushLiveLines])
-  const { connected: sseConnected } = useSSE(liveUrl, live && !!sid, onSSEMessage)
+  const { connected: sseConnected, fallback } = useServerLive('server_logs', sid, live, onSSEMessage, lines)
+  useEffect(() => {
+    if (fallback) return
+    streamActiveRef.current = live && sseConnected
+    return () => { streamActiveRef.current = false }
+  }, [live, fallback, sseConnected])
 
   // Start one exact server's native log stream and always stop that same
   // server on toggle, server switch, or page unmount. If the start request
   // finishes after cleanup, send a second stop so request reordering cannot
   // leave an orphan stream running on the agent.
   useEffect(() => {
-    if (!sid || !live) return
+    if (!fallback || !sid || !live) return
     const streamServerID = sid
     const streamLines = lines
     // Every effect lifetime owns a distinct backend reference. Reusing one ID
@@ -507,7 +513,7 @@ export default function Logs({ serverId, serverOnline }: { serverId?: number; se
     // The line count only takes effect when live mode is enabled. Changing it
     // is handled by the reload effect below, which first turns live mode off.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, sid, flushLiveLines])
+  }, [fallback, live, sid, flushLiveLines])
 
   // When switching servers or line count, stop live and reload.
   useEffect(() => {

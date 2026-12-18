@@ -86,6 +86,7 @@ func (h *Hub) register(serverID uint, remoteIP string, conn *websocket.Conn) *ag
 	h.conns[serverID] = ac
 	h.mu.Unlock()
 	touchServerSeen(h.db, serverID, true)
+	h.live.admin.notify()
 	unlockState()
 	if old != nil {
 		old.close()
@@ -120,6 +121,7 @@ func (h *Hub) unregister(ac *agentConn) {
 	h.mu.Unlock()
 	if removed {
 		touchServerSeen(h.db, ac.serverID, false)
+		h.live.admin.notify()
 		if err := h.traffic.record(ac.serverID, nil); err != nil {
 			log.Printf("traffic: clear offline server %d: %v", ac.serverID, err)
 		}

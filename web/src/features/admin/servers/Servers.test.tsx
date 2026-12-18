@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createServer, getOverview, getServersMeta, updateServer } from '../../../api'
+import { createServer, getServersSummary, updateServer } from '../../../api'
 import type { Server } from '../../../types'
 import { Form } from '../../../ui'
 import { InstallSingboxModal } from './ServerDialogs'
@@ -10,7 +10,7 @@ import Servers from './Servers'
 import { ServerOverviewCard } from './ServerOverviewCard'
 
 vi.mock('../../../api', () => ({
-  createServer: vi.fn(), updateServer: vi.fn(), getServersMeta: vi.fn(), getOverview: vi.fn(),
+  createServer: vi.fn(), updateServer: vi.fn(), getServersSummary: vi.fn(),
   installSingbox: vi.fn(),
   errMsg: (error: Error) => error.message, isCanceledRequest: () => false,
 }))
@@ -19,7 +19,7 @@ const server = {
   id: 2, name: 'Frankfurt', address: 'fra.example.com', remark: 'Backup exit',
   online: false, traffic_reset_day: 1,
 } as Server
-const metadata = (servers: Server[]) => ({ servers, latest_agent_version: 'v1.0.7' })
+const metadata = (servers: Server[]) => ({ servers, users_total: 0, latest_agent_version: 'v1.0.7' })
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
 
 beforeEach(() => {
@@ -27,8 +27,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, writable: true, value: vi.fn() })
-  vi.mocked(getServersMeta).mockResolvedValue(metadata([server]))
-  vi.mocked(getOverview).mockResolvedValue({ users_total: 0 } as Awaited<ReturnType<typeof getOverview>>)
+  vi.mocked(getServersSummary).mockResolvedValue(metadata([server]))
   vi.mocked(updateServer).mockResolvedValue({ ok: true })
   vi.mocked(createServer).mockResolvedValue({ server, install_command: 'install-agent', public_url: '' })
 })
@@ -49,7 +48,7 @@ describe('server remarks', () => {
         { id: 3, tag: 'trojan-main' },
       ],
     } as Server
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([serverWithInbounds]))
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([serverWithInbounds]))
 
     render(<MemoryRouter><Servers /></MemoryRouter>)
     const row = (await screen.findByText('Frankfurt')).closest('.srv-row')
@@ -64,20 +63,20 @@ describe('server remarks', () => {
     fireEvent.click(screen.getByRole('button', { name: '编辑 Frankfurt' }))
     expect((screen.getByLabelText('备注') as HTMLInputElement).value).toBe('Backup exit')
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: '' } })
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([{ ...server, remark: '' }]))
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([{ ...server, remark: '' }]))
     fireEvent.click(screen.getByRole('button', { name: '确定' }))
     await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({ remark: '' })))
     await waitFor(() => expect(screen.queryByText('Backup exit')).toBeNull())
   })
 
   it('sends the remark when creating a server and displays the returned list entry', async () => {
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([]))
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([]))
     render(<MemoryRouter><Servers /></MemoryRouter>)
     await screen.findByText('暂无服务器')
     fireEvent.click(screen.getByRole('button', { name: '新增服务器' }))
     fireEvent.change(screen.getByLabelText(/名称/), { target: { value: 'Frankfurt' } })
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'Backup exit' } })
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([server]))
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([server]))
     fireEvent.click(screen.getByRole('button', { name: '确定' }))
     await waitFor(() => expect(createServer).toHaveBeenCalledWith(expect.objectContaining({ remark: 'Backup exit' })))
     await screen.findByText('Backup exit')
@@ -225,7 +224,7 @@ describe('server remarks', () => {
   })
 
   it('shows IPv4 and IPv6 tooltip tags in the server list without triggering row navigation', async () => {
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([
       {
         ...server,
         public_ip: '69.63.207.36',
@@ -292,7 +291,7 @@ describe('server remarks', () => {
   })
 
   it('configures server IPv6 mode in the edit modal', async () => {
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([
       { ...server, public_ipv6: '2001:db8::9' } as Server,
     ]))
 
@@ -351,7 +350,7 @@ describe('Alpine sing-box install method guard', () => {
   })
 
   it('guards batch sing-box updates when online servers are Alpine or mixed', async () => {
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([
       { ...server, id: 10, name: 'AlpineNode', online: true, load1: 0.1, os: 'Alpine Linux v3.22' } as Server,
       { ...server, id: 11, name: 'OfflineDebian', online: false, load1: 0, os: 'Debian GNU/Linux 12' } as Server,
     ]))
@@ -368,7 +367,7 @@ describe('Alpine sing-box install method guard', () => {
     expect(screen.getByRole('option', { name: '官方 DNF 源' }).getAttribute('aria-disabled')).toBe('true')
     unmount()
 
-    vi.mocked(getServersMeta).mockResolvedValue(metadata([
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([
       { ...server, id: 10, name: 'AlpineNode', online: true, load1: 0.1, os: 'Alpine Linux v3.22' } as Server,
       { ...server, id: 11, name: 'DebianNode', online: true, load1: 0.2, os: 'Debian GNU/Linux 12' } as Server,
     ]))

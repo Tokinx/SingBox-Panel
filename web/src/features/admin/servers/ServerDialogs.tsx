@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from 'react'
 import { Form, Input, Modal, Segmented, Select, Table, type FormInstance } from '../../../ui'
 import type { ImportSummary } from '../../../api'
-import type { Server } from '../../../types'
+import type { ServerSummary as Server } from '../../../types'
 import { formatForwardNetwork } from './ForwardForm'
 import '../../../styles/forms.css'
 import { MODAL_LG, MODAL_SM } from '../../../ui/modal'

@@ -288,7 +288,7 @@ func (a *App) resumeLogStream(serverID uint) {
 	sessionID := ""
 	lines := 0
 	for id, lease := range sessions {
-		if time.Now().After(lease.ExpiresAt) {
+		if !lease.ExpiresAt.IsZero() && time.Now().After(lease.ExpiresAt) {
 			_, _ = a.deleteLogSessionLocked(serverID, id)
 			continue
 		}

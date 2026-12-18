@@ -89,5 +89,6 @@ func (a *App) updateServerOrder(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	a.adminLive.notify()
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

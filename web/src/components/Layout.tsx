@@ -3,12 +3,12 @@ import { Dropdown } from '../ui'
 import type { MenuProps } from '../ui'
 import { Check, Monitor, Download, ChevronDown, LogOut, Moon, Sun } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { listServers, logoutSession } from '../api'
+import { logoutSession } from '../api'
 import { useAuth } from '../store'
 import { useInstallPrompt } from '../pwa'
 import { getConsolePalette, parseConsoleTheme } from '../theme'
 import { useThemePreference } from '../themePreference'
-import type { Server } from '../types'
+import { useServersSummary } from '../realtime/adminLive'
 import { serverIdFromLocation } from '../serverNavigation'
 import logoLight from '../assets/logo.svg'
 import logoDark from '../assets/logo-dark.svg'
@@ -28,17 +28,8 @@ const ADMIN_NAV = [
 
 /** Breadcrumb server switcher shown while viewing one server. */
 function ServerSwitcher({ id, onPick }: { id: number | null; onPick: (id: number) => void }) {
-  const [servers, setServers] = useState<Server[]>([])
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  // The list only feeds names and online dots, so load it once per visit to the
-  // detail pages and retry when the menu is opened after a failure.
-  useEffect(() => {
-    const controller = new AbortController()
-    setFailed(false)
-    listServers(controller.signal).then(setServers).catch(() => { if (!controller.signal.aborted) setFailed(true) })
-    return () => controller.abort()
-  }, [attempt])
+  const { summary, error: failed, refresh } = useServersSummary()
+  const servers = summary?.servers ?? []
   const current = servers.find((s) => s.id === id)
   const items: MenuProps['items'] = servers.map((s) => ({
     key: String(s.id),
@@ -46,7 +37,7 @@ function ServerSwitcher({ id, onPick }: { id: number | null; onPick: (id: number
   }))
   return <>
     <span className="app-crumb-sep" aria-hidden="true">/</span>
-    <Dropdown onOpenChange={(open) => { if (open && failed) setAttempt((n) => n + 1) }} menu={{ items: items?.length ? items : [{ key: 'empty', disabled: true, label: failed ? '加载失败，请重试' : '加载中…' }], onClick: ({ key }) => { if (key !== 'empty') onPick(Number(key)) } }}>
+    <Dropdown onOpenChange={(open) => { if (open && failed) void refresh() }} menu={{ items: items?.length ? items : [{ key: 'empty', disabled: true, label: failed ? '加载失败，请重试' : '加载中…' }], onClick: ({ key }) => { if (key !== 'empty') onPick(Number(key)) } }}>
       <button type="button" className="app-switch" aria-label="切换服务器">
         <i className={`app-dot${current && !current.online ? ' is-off' : ''}`} />
         <span className="app-switch-name">{current?.name ?? (failed ? '服务器' : '…')}</span>

@@ -1,14 +1,14 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { listServers, serverLogs, streamLogs } from '../../../api'
+import { getServersSummary, serverLogs, streamLogs } from '../../../api'
 import { useSSE } from '../../../useSSE'
 import type { SSEMessage } from '../../../useSSE'
 import Logs, { splitAddress } from './Logs'
 
 vi.mock('../../../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../api')>(),
-  listServers: vi.fn(), serverLogs: vi.fn(), streamLogs: vi.fn(),
+  getServersSummary: vi.fn(), serverLogs: vi.fn(), streamLogs: vi.fn(),
 }))
 vi.mock('../../../useSSE', () => ({ useSSE: vi.fn(() => ({ connected: true })) }))
 
@@ -17,7 +17,10 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(callback, 0))
   HTMLElement.prototype.scrollTo = vi.fn()
-  vi.mocked(listServers).mockResolvedValue([{ id: 1, name: 'One', online: true } as Awaited<ReturnType<typeof listServers>>[number]])
+  vi.mocked(getServersSummary).mockResolvedValue({
+    servers: [{ id: 1, name: 'One', online: true } as Awaited<ReturnType<typeof getServersSummary>>['servers'][number]],
+    latest_agent_version: '', users_total: 0,
+  })
   vi.mocked(serverLogs).mockResolvedValue('historical one\nhistorical two')
   vi.mocked(streamLogs).mockResolvedValue({ ok: true, output: '' })
 })

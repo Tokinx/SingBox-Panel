@@ -20,6 +20,7 @@ import (
 
 // App is the panel HTTP server and its dependencies.
 type App struct {
+	adminLive           *adminLiveHub
 	passkeyFlows        flowStore
 	cfg                 config.PanelConfig
 	db                  *gorm.DB
@@ -132,6 +133,10 @@ func (a *App) routes() *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery(), requestIDMiddleware(), panelRequestLogger(a.cfg.Subscription.PathPrefix), securityHeadersMiddleware(a.cfg.BaseURL), corsMiddleware(a.cfg.BaseURL, a.cfg.Environment))
 
+	if a.adminLive == nil && a.hub != nil {
+		a.initAdminLive()
+	}
+	r.GET(adminLivePath, a.handleAdminLive)
 	// Public endpoints.
 	r.GET("/api/agent/install.sh", a.handleAgentInstallScript)
 	r.POST("/api/agent/register", a.exchangeAgentInstallCode)
@@ -385,6 +390,7 @@ func (a *App) Close() {
 	if a == nil {
 		return
 	}
+	a.adminLive.close()
 	a.orch.Close()
 }
 
@@ -442,6 +448,10 @@ func subscriptionRequestPath(path, prefix string) bool {
 func corsMiddleware(baseURL, environment string) gin.HandlerFunc {
 	allowedOrigin := originFromBaseURL(baseURL)
 	return func(c *gin.Context) {
+		if c.Request.URL.Path == adminLivePath {
+			c.Next()
+			return
+		}
 		requestOrigin := strings.TrimSpace(c.GetHeader("Origin"))
 		if requestOrigin != "" {
 			c.Header("Vary", "Origin")
@@ -483,9 +493,13 @@ func originFromBaseURL(raw string) string {
 }
 
 func securityHeadersMiddleware(baseURL string) gin.HandlerFunc {
+	connect := "connect-src 'self'"
+	if origin := originFromBaseURL(baseURL); origin != "" {
+		connect += " ws" + strings.TrimPrefix(origin, "http")
+	}
 	secureOrigin := strings.HasPrefix(originFromBaseURL(baseURL), "https://")
 	return func(c *gin.Context) {
-		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "+connect+"; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		if secureOrigin {
 			c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type DragEvent, type PointerEvent as React
 import { Button, Dropdown, Form, Grid, Input, Modal, Segmented, Select, Typography, message } from '../../../ui'
 import { ChevronDown, Pencil, GripVertical, Ellipsis, Plus } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { createServer, deleteServer, errMsg, getOverview, getServersMeta, installSingbox, isCanceledRequest, updateAllAgents, updateServer, updateServerOrder } from '../../../api'
-import type { Server } from '../../../types'
+import { createServer, deleteServer, errMsg, installSingbox, updateAllAgents, updateServer, updateServerOrder } from '../../../api'
+import { applySavedOrder, useServersSummary } from '../../../realtime/adminLive'
+import type { ServerSummary as Server } from '../../../types'
 import { TooltipProvider } from '../../../components/ui/tooltip'
 import { formatBytes } from '../../../util'
 import { RequestState } from '../../../components/RequestState'
@@ -20,9 +21,10 @@ export default function Servers() {
   const screens = Grid.useBreakpoint()
   const isMobile = !screens.md
   const [servers, setServers] = useState<Server[]>([])
-  const [latestAgentVer, setLatestAgentVer] = useState<string>('unknown')
-  const [loading, setLoading] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { summary, error: loadError, refresh: load } = useServersSummary()
+  const loading = !summary && !loadError
+  const latestAgentVer = summary?.latest_agent_version ?? 'unknown'
+  const usersTotal = summary?.users_total ?? null
   const [saving, setSaving] = useState(false)
   const [updatingAll, setUpdatingAll] = useState(false)
   const [updatingSingbox, setUpdatingSingbox] = useState(false)
@@ -33,11 +35,9 @@ export default function Servers() {
   const [draggingID, setDraggingID] = useState<number | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: number; after: boolean } | null>(null)
   const [sortAnnouncement, setSortAnnouncement] = useState('')
-  const [usersTotal, setUsersTotal] = useState<number | null>(null)
   const [filter, setFilter] = useState('all')
   const pointerDragRef = useRef<{ id: number; pointerId: number } | null>(null)
   const pointerDropRef = useRef<{ id: number; after: boolean } | null>(null)
-  const loadRef = useRef<{ generation: number; controller: AbortController | null }>({ generation: 0, controller: null })
   const [form] = Form.useForm()
   const submitLock = useRef(false)
   const [singboxForm] = Form.useForm()
@@ -124,53 +124,16 @@ export default function Servers() {
     load()
   }
 
-  const hasDataRef = useRef(false)
-  const load = (quiet = false) => {
-    loadRef.current.controller?.abort()
-    const controller = new AbortController()
-    const generation = ++loadRef.current.generation
-    loadRef.current.controller = controller
-    if (!quiet || !hasDataRef.current) setLoading(true)
-    setLoadError(null)
-    getServersMeta(controller.signal)
-      .then((res) => {
-        if (generation !== loadRef.current.generation) return
-        hasDataRef.current = true
-        setServers(res.servers)
-        if (res.latest_agent_version) {
-          setLatestAgentVer(res.latest_agent_version)
-        }
-      })
-      .catch((e) => {
-        if (generation === loadRef.current.generation && !controller.signal.aborted && !isCanceledRequest(e)) setLoadError(errMsg(e))
-      })
-      .finally(() => {
-        if (generation === loadRef.current.generation) {
-          loadRef.current.controller = null
-          setLoading(false)
-        }
-      })
-    getOverview(controller.signal)
-      .then((o) => {
-        if (generation === loadRef.current.generation) setUsersTotal(o.users_total)
-      })
-      .catch(() => {
-        // Only feeds the summary strip; the list does not depend on it.
-      })
-  }
   useEffect(() => {
-    load()
-    // Online state, rates and versions change on their own; keep them fresh
-    // without the user pressing refresh. Skip while a drag is in progress.
-    const timer = window.setInterval(() => {
-      if (pointerDragRef.current === null && !sorting) load(true)
-    }, 10000)
-    return () => {
-      window.clearInterval(timer)
-      loadRef.current.generation++
-      loadRef.current.controller?.abort()
+    if (!summary) return
+    if (!sorting && draggingID === null && !pointerDragRef.current) {
+      setServers(summary.servers)
+      return
     }
-  }, [sorting])
+    // Preserve the row under the pointer until drop/cancel, while rates stay live.
+    const rows = new Map(summary.servers.map(s => [s.id, s]))
+    setServers(old => old.map(s => rows.get(s.id) ?? s))
+  }, [summary, sorting, draggingID])
 
   const openCreate = () => {
     setEditing(null)
@@ -268,8 +231,10 @@ export default function Servers() {
 
     setSorting(true)
     try {
-      await updateServerOrder(next.map((s) => s.id))
-      setServers(next)
+      const order = next.map(s => s.id)
+      await updateServerOrder(order)
+      applySavedOrder(order)
+      void load()
       const newPosition = next.findIndex((server) => server.id === moved.id) + 1
       setSortAnnouncement(`${moved.name} 已移动到第 ${newPosition} 位`)
       message.success('节点顺序已更新')

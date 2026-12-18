@@ -376,6 +376,7 @@ func (a *App) restoreBackupReader(c *gin.Context, src io.Reader) (restartSchedul
 		_ = sqlDB.Close()
 	}
 
+	a.adminLive.RevokeAll()
 	// 3) remove stale journals, then move the imported DB into place. Both files
 	// live in the same directory, so the rename is atomic.
 	for _, suffix := range []string{"-wal", "-shm"} {

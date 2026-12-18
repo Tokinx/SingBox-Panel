@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../../components/ui/tooltip'
-import type { Server } from '../../../types'
+import type { ServerSummary as Server } from '../../../types'
 
 type EndpointDetailItem = { label: string; value: string }
 type EndpointTagGroup = { key: 'ipv4' | 'ipv6'; label: 'IPv4' | 'IPv6'; items: EndpointDetailItem[] }

@@ -159,6 +159,7 @@ func (a *App) handleChangePassword(c *gin.Context) {
 	// Issue one replacement token so the user who changed the password stays
 	// signed in while sessions on other devices are invalidated.
 	u.TokenVersion++
+	a.adminLive.RevokeUser(u.ID, u.TokenVersion)
 	token, err := a.auth.Issue(&u, sessionTTL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "token error; please sign in again"})

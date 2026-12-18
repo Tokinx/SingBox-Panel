@@ -3,11 +3,13 @@ package panel
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
+	"testing"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"github.com/tokinx/singbox-panel/internal/domain/model"
 	"gorm.io/gorm"
-	"net/http/httptest"
-	"testing"
 )
 
 func seedSummary(t *testing.T) *App {
@@ -32,8 +34,9 @@ func seedSummary(t *testing.T) *App {
 	if err := db.Create(&model.Setting{Key: serverOrderSettingKey, Value: "[2,1]"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	return &App{db: db, hub: NewHub(db)}
+	return &App{db: db, hub: NewHub(db), host: &hostStats{}, startedAt: time.Now()}
 }
+
 func TestServersSummaryBudget(t *testing.T) {
 	a := seedSummary(t)
 	counter := &listSQLCounter{Interface: a.db.Logger}
@@ -53,6 +56,8 @@ func TestServersSummaryBudget(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String()[:min(w.Body.Len(), 500)])
 		}
 		if q == "" {
+			overview := listBody(t, a.adminOverview)
+			t.Logf("servers + overview SQL=%d bytes=%d", counter.queries, w.Body.Len()+len(overview))
 			if len(out.Servers[0]["inbounds"].([]any)) != 10 {
 				t.Fatal("missing inbounds")
 			}

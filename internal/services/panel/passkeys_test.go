@@ -111,7 +111,9 @@ func TestPasskeyLifecycle(t *testing.T) {
 	keyPost(t, a, "/api/user/change-password", token, map[string]string{"old_password": "original", "new_password": "replacement"}, 403)
 	keyPost(t, a, manage, token, map[string]string{"action": "remove", "target": "key"}, 400)
 	disable := sign(token, "disable", a.cfg.BaseURL, 5)
+	ws := liveServer(t, a, token).login(t)
 	keyPost(t, a, manage, token, disable, 200)
+	liveClose(t, ws, 4401)
 	keyPost(t, a, manage, token, disable, 401)
 	if doLoginRequest(a.engine, "admin", "original").Code != 200 {
 		t.Fatal("original password not restored")

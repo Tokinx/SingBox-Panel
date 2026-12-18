@@ -183,7 +183,7 @@ beforeEach(() => {
     disconnect() {}
   })
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, writable: true, value: vi.fn() })
-  vi.mocked(getServer).mockResolvedValue({ server: mockServer, install_command: '', public_url: '' })
+  vi.mocked(getServer).mockResolvedValue({ server: { ...mockServer, forwards: mockForwards }, rules_count: 3, install_command: '', public_url: '' })
   vi.mocked(listRoutingNodes).mockResolvedValue(mockNodes)
   vi.mocked(listRules).mockResolvedValue([])
   vi.mocked(listRuleSets).mockResolvedValue([])
@@ -201,9 +201,9 @@ afterEach(() => {
   else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
 })
 
-function renderForwardsPage() {
+function renderForwardsPage(section = "forwards") {
   return render(
-    <MemoryRouter initialEntries={['/admin/servers/1/forwards']}>
+    <MemoryRouter initialEntries={['/admin/servers/1/' + section]}>
       <DialogHost />
       <Routes>
         <Route path="/admin/servers/:id/:section?" element={<ServerDetail />} />
@@ -211,6 +211,17 @@ function renderForwardsPage() {
     </MemoryRouter>,
   )
 }
+
+describe('ServerDetail lazy loading', () => {
+  it.each(['inbounds', 'forwards', 'rules'])('loads only the dependencies of %s', async section => {
+    renderForwardsPage(section)
+    await screen.findByTestId('server-overview')
+    expect(listForwards).not.toHaveBeenCalled()
+    expect(listRoutingNodes).toHaveBeenCalledTimes(section === 'inbounds' ? 0 : 1)
+    expect(listRules).toHaveBeenCalledTimes(section === 'rules' ? 1 : 0)
+    expect(listRuleSets).toHaveBeenCalledTimes(section === 'rules' ? 1 : 0)
+  })
+})
 
 describe('ServerDetail forwards tab', () => {
   it('renders forward targets, routing labels, and traffic accounting on the forwards tab', async () => {

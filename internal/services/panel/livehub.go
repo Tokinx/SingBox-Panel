@@ -31,8 +31,9 @@ type trafficSub struct {
 // on a closed channel (which would panic) — a subscriber that is too slow to
 // drain its buffer simply drops the sample.
 type liveHub struct {
-	mu   sync.Mutex
-	subs map[uint][]*trafficSub // serverID -> subscribers
+	admin *adminLiveHub
+	mu    sync.Mutex
+	subs  map[uint][]*trafficSub // serverID -> subscribers
 
 	// recentTraffic keeps the last 120 samples (≈6 min at 3s interval) per server
 	// so a newly connected SSE client gets immediate history instead of an empty chart.
@@ -92,6 +93,7 @@ func (lh *liveHub) publishTraffic(serverID uint, snapshot *protocol.TrafficSnaps
 		rt = rt[len(rt)-120:]
 	}
 	lh.recentTraffic[serverID] = rt
+	lh.admin.publish(serverID, evt)
 	for _, sub := range lh.subs[serverID] {
 		select {
 		case sub.ch <- evt:
@@ -110,6 +112,7 @@ func (lh *liveHub) publishProgress(serverID uint, evt protocol.ProgressEvt) {
 	}
 	log.Printf("agent[%d] progress[%s]: %s", serverID, evt.ID, evt.Line)
 	lh.mu.Lock()
+	lh.admin.publish(serverID, le)
 	for _, sub := range lh.subs[serverID] {
 		select {
 		case sub.ch <- le:
@@ -127,6 +130,7 @@ func (lh *liveHub) publishLog(serverID uint, evt protocol.LogEvt) {
 		Data: evt,
 	}
 	lh.mu.Lock()
+	lh.admin.publish(serverID, le)
 	for _, sub := range lh.subs[serverID] {
 		select {
 		case sub.ch <- le:

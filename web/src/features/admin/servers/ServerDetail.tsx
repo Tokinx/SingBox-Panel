@@ -33,7 +33,6 @@ import {
   importConfig,
   installSingbox,
   isCanceledRequest,
-  listForwards,
   listRuleSets,
   listRoutingNodes,
   listRules,
@@ -226,6 +225,7 @@ export default function ServerDetail() {
   const [forwardOpen, setForwardOpen] = useState(false)
   const [forwardEditing, setForwardEditing] = useState<PortForward | null>(null)
   const [togglingForwardIDs, setTogglingForwardIDs] = useState<Set<number>>(() => new Set())
+  const [rulesCount, setRulesCount] = useState(0)
   const [rules, setRules] = useState<RouteRule[]>([])
   const [ruleSets, setRuleSets] = useState<RuleSet[]>([])
   const [ruleOpen, setRuleOpen] = useState(false)
@@ -284,7 +284,6 @@ export default function ServerDetail() {
     const controller = new AbortController()
     const generation = ++loadGenerationRef.current
     loadAbortRef.current = controller
-    const ruleOrderGeneration = ruleOrderGenerationRef.current
     setPageLoading(true)
     setLoadError(null)
     try {
@@ -292,27 +291,8 @@ export default function ServerDetail() {
       if (generation !== loadGenerationRef.current || currentSIDRef.current !== targetSID) return
       setServer(d.server)
       setInstall(d.install_command)
-      const [nodeRows, ruleRows, ruleSetRows, forwardRows] = await Promise.allSettled([
-        listRoutingNodes(controller.signal, targetSID),
-        listRules(targetSID, controller.signal),
-        listRuleSets(controller.signal),
-        listForwards(targetSID, controller.signal),
-      ])
-      if (generation !== loadGenerationRef.current || currentSIDRef.current !== targetSID) return
-      if (nodeRows.status === 'fulfilled') setRoutingNodes(nodeRows.value)
-      if (ruleRows.status === 'fulfilled' && ruleOrderGeneration === ruleOrderGenerationRef.current) {
-        ruleOrderRef.current = ruleRows.value
-        setRules(ruleRows.value)
-      }
-      if (ruleSetRows.status === 'fulfilled') setRuleSets(ruleSetRows.value)
-      if (forwardRows.status === 'fulfilled') setForwards(forwardRows.value)
-      const failures = [
-        nodeRows.status === 'rejected' ? `节点：${errMsg(nodeRows.reason)}` : '',
-        ruleRows.status === 'rejected' ? `规则：${errMsg(ruleRows.reason)}` : '',
-        ruleSetRows.status === 'rejected' ? `规则集：${errMsg(ruleSetRows.reason)}` : '',
-        forwardRows.status === 'rejected' ? `转发：${errMsg(forwardRows.reason)}` : '',
-      ].filter(Boolean)
-      setSectionError(failures.length > 0 ? failures.join('；') : null)
+      setForwards(d.server.forwards ?? [])
+      setRulesCount(d.rules_count)
     } catch (error) {
       if (!isCanceledRequest(error) && generation === loadGenerationRef.current) setLoadError(errMsg(error))
       throw error
@@ -323,6 +303,37 @@ export default function ServerDetail() {
       }
     }
   }, [sid])
+
+  // Switching tabs must not restart the chart or cancel unrelated server operations.
+  useEffect(() => {
+    setSectionError(null)
+    if (server?.id !== sid || (section !== 'rules' && section !== 'forwards')) return
+    const controller = new AbortController()
+    const ruleOrderGeneration = ruleOrderGenerationRef.current
+    const loadSection = async () => {
+      const [nodeRows, ruleRows, ruleSetRows] = await Promise.allSettled([
+        listRoutingNodes(controller.signal, sid),
+        section === 'rules' ? listRules(sid, controller.signal) : undefined,
+        section === 'rules' ? listRuleSets(controller.signal) : undefined,
+      ])
+      if (controller.signal.aborted || currentSIDRef.current !== sid) return
+      if (nodeRows.status === 'fulfilled') setRoutingNodes(nodeRows.value)
+      if (ruleRows.status === 'fulfilled' && ruleRows.value && ruleOrderGeneration === ruleOrderGenerationRef.current) {
+        ruleOrderRef.current = ruleRows.value
+        setRules(ruleRows.value)
+        setRulesCount(ruleRows.value.length)
+      }
+      if (ruleSetRows.status === 'fulfilled' && ruleSetRows.value) setRuleSets(ruleSetRows.value)
+      const failures = [
+        nodeRows.status === 'rejected' ? `节点：${errMsg(nodeRows.reason)}` : '',
+        ruleRows.status === 'rejected' ? `规则：${errMsg(ruleRows.reason)}` : '',
+        ruleSetRows.status === 'rejected' ? `规则集：${errMsg(ruleSetRows.reason)}` : '',
+      ].filter(Boolean)
+      setSectionError(failures.length > 0 ? failures.join('；') : null)
+    }
+    void loadSection()
+    return () => controller.abort()
+  }, [server, sid, section])
 
   const scheduleLoad = useCallback((delay: number) => {
     const targetSID = sid
@@ -1275,7 +1286,7 @@ export default function ServerDetail() {
         items={[
           { key: 'inbounds', label: '入站', count: server.inbounds?.length || 0 },
           { key: 'forwards', label: '转发', count: forwards.length },
-          { key: 'rules', label: '路由', count: rules.length },
+          { key: 'rules', label: '路由', count: rulesCount },
           { key: 'logs', label: '日志' },
         ]}
       />
