@@ -42,20 +42,47 @@ func proxyUsersForInbound(db *gorm.DB, inbound *model.Inbound, settings singbox.
 	if !settings.UseMultiUser(string(inbound.Type)) {
 		return nil, nil
 	}
+	access, err := loadProxyAccess(db, []uint{inbound.ID})
+	if err != nil {
+		return nil, err
+	}
+	return access.forInbound(db, inbound)
+}
+
+// proxyAccess lives for one build only. Authorization inputs are shared;
+// credentials and traffic identity ownership remain inbound-specific.
+type proxyAccess struct {
+	users    []model.User
+	forwards map[uint]map[uint]bool
+}
+
+func loadProxyAccess(db *gorm.DB, inboundIDs []uint) (*proxyAccess, error) {
+	access := &proxyAccess{forwards: make(map[uint]map[uint]bool)}
+	if len(inboundIDs) == 0 {
+		return access, nil
+	}
 	var forwards []model.PortForward
-	if err := db.Select("id").
-		Where("target_type = ? AND target_inbound_id = ? AND enabled = ?", model.ForwardTargetInbound, inbound.ID, true).
+	if err := db.Select("id", "target_inbound_id").
+		Where("target_type = ? AND target_inbound_id IN ? AND enabled = ?", model.ForwardTargetInbound, inboundIDs, true).
 		Find(&forwards).Error; err != nil {
 		return nil, err
 	}
-	forwardSet := make(map[uint]bool, len(forwards))
 	for _, f := range forwards {
-		forwardSet[f.ID] = true
+		if access.forwards[f.TargetInboundID] == nil {
+			access.forwards[f.TargetInboundID] = make(map[uint]bool)
+		}
+		access.forwards[f.TargetInboundID][f.ID] = true
 	}
-	var users []model.User
-	if err := db.Where("enabled = ?", true).Order("id").Find(&users).Error; err != nil {
+	if err := db.Select("id", "email", "proxy_token", "sub_token", "expire_at", "server_ids", "inbound_ids", "inbound_ipv6_ids", "forward_ids").
+		Where("enabled = ?", true).Order("id").Find(&access.users).Error; err != nil {
 		return nil, err
 	}
+	return access, nil
+}
+
+func (a *proxyAccess) forInbound(db *gorm.DB, inbound *model.Inbound) ([]singbox.ProxyUser, error) {
+	users := a.users
+	forwardSet := a.forwards[inbound.ID]
 	now := time.Now()
 	identities := make([]singbox.ProxyUser, 0, len(users))
 	trafficIdentities := make([]model.UserTrafficIdentity, 0, len(users))

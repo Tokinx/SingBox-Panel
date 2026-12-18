@@ -96,21 +96,34 @@ func (o *Orchestrator) BuildServerConfig(srv *model.Server) ([]byte, error) {
 		return nil, fmt.Errorf("load inbounds for server %d: %w", srv.ID, err)
 	}
 
-	ins := make([]singbox.InboundInput, 0, len(inbounds))
-	for _, ib := range inbounds {
-		var st singbox.InboundSettings
+	settings := make([]singbox.InboundSettings, len(inbounds))
+	var multiIDs []uint
+	for i, ib := range inbounds {
+		st := &settings[i]
 		if len(ib.Settings) > 0 {
-			if err := json.Unmarshal(ib.Settings, &st); err != nil {
+			if err := json.Unmarshal(ib.Settings, st); err != nil {
 				return nil, fmt.Errorf("inbound %q settings: %w", ib.Tag, err)
 			}
 		}
 		if err := st.ValidateMultiUser(string(ib.Type)); err != nil {
 			return nil, fmt.Errorf("inbound %q settings: %w", ib.Tag, err)
 		}
+		if st.UseMultiUser(string(ib.Type)) {
+			multiIDs = append(multiIDs, ib.ID)
+		}
+	}
+	access, err := loadProxyAccess(o.db, multiIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load proxy access for server %d: %w", srv.ID, err)
+	}
+
+	ins := make([]singbox.InboundInput, 0, len(inbounds))
+	for i, ib := range inbounds {
+		st := settings[i]
 		var users []singbox.ProxyUser
 		if st.UseMultiUser(string(ib.Type)) {
 			st.SingleUser = false
-			loadedUsers, loadErr := proxyUsersForInbound(o.db, &ib, st)
+			loadedUsers, loadErr := access.forInbound(o.db, &ib)
 			if loadErr != nil {
 				return nil, fmt.Errorf("load users for inbound %q: %w", ib.Tag, loadErr)
 			}
