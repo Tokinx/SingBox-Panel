@@ -42,7 +42,8 @@ type userBucketKey struct {
 }
 
 type userBucketValue struct {
-	Upload, Download uint64
+	Upload   uint64 `json:"upload"`
+	Download uint64 `json:"download"`
 }
 
 // multiUserTrafficDeltas keeps the user deltas that belong to multi-user
@@ -388,7 +389,9 @@ func userTrafficTotalsSince(db *gorm.DB, since time.Time) (map[uint]userBucketVa
 	}
 	if err := db.Model(&model.TrafficUserHourly{}).
 		Select("user_id, SUM(upload) AS upload, SUM(download) AS download").
-		Where("bucket >= ?", since.UTC().Truncate(time.Hour)).
+		// Limit the (user_id, bucket) range scan to existing accounts, even
+		// when historical buckets outlive a deleted account.
+		Where("user_id IN (SELECT id FROM users) AND bucket >= ?", since.UTC().Truncate(time.Hour)).
 		Group("user_id").Scan(&rows).Error; err != nil {
 		return nil, err
 	}

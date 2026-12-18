@@ -8,7 +8,7 @@ import {
   getClashProfile,
   listClashProfiles,
   listServers,
-  listUsers,
+  listUserOptions,
   previewClashConfig,
   updateClashProfile,
 } from '../../../api'
@@ -25,7 +25,7 @@ vi.mock('../../../api', async (importOriginal) => ({
   updateClashProfile: vi.fn(),
   deleteClashProfile: vi.fn(),
   previewClashConfig: vi.fn(),
-  listUsers: vi.fn(),
+  listUserOptions: vi.fn(),
   listServers: vi.fn(),
 }))
 
@@ -83,7 +83,7 @@ beforeEach(() => {
   useAuth.setState({ token: 'test-token', user: admin })
 
   vi.mocked(listServers).mockResolvedValue([])
-  vi.mocked(listUsers).mockResolvedValue([admin])
+  vi.mocked(listUserOptions).mockResolvedValue([admin])
   vi.mocked(listClashProfiles).mockResolvedValue({
     profiles: [sampleProfile],
     default_template_yaml: defaultTemplate,
@@ -134,15 +134,19 @@ describe('ClashProfilesPage and ClashProfileDetailPage', () => {
   })
 
   it('creates a new profile and previews it with live draft', async () => {
+    vi.mocked(listUserOptions).mockResolvedValueOnce([admin, { id: 2, email: 'alice@example.test' }])
     mount('/admin/clash-configs/new')
     const nameInput = await screen.findByRole('textbox', { name: '配置名称' })
     fireEvent.change(nameInput, { target: { value: '规则集分流' } })
+    fireEvent.click(screen.getByLabelText('预览用户'))
+    fireEvent.change(await screen.findByPlaceholderText('搜索…'), { target: { value: 'alice' } })
+    fireEvent.click(await screen.findByText('alice@example.test'))
     fireEvent.click(screen.getByRole('button', { name: '预览配置' }))
 
     await waitFor(() =>
       expect(previewClashConfig).toHaveBeenCalledWith(
         expect.objectContaining({
-          user_id: 1,
+          user_id: 2,
           profile: expect.objectContaining({ name: '规则集分流' }),
         }),
         expect.any(AbortSignal),

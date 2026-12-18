@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Table } from '../../../ui'
+import { Grid, Table } from '../../../ui'
 import type { ColumnsType } from '../../../ui'
 import { ChevronRight } from 'lucide-react'
-import { errMsg, listUsers } from '../../../api'
+import { errMsg, listUsers, listUserUsage, type UserUsage } from '../../../api'
 import type { User } from '../../../types'
 import { formatBytes, relativeTime } from '../../../util'
 import { RequestState } from '../../../components/RequestState'
@@ -22,7 +22,7 @@ export default function Users() {
     userLoadRef.current.controller = controller
     setLoading(true)
     setLoadError(null)
-    listUsers(controller.signal)
+    listUsers(controller.signal, 'summary')
       .then((next) => {
         if (generation === userLoadRef.current.generation) setUsers(next)
       })
@@ -43,6 +43,30 @@ export default function Users() {
       userLoadRef.current.controller?.abort()
     }
   }, [])
+
+  const { md: showUsage } = Grid.useBreakpoint()
+  const [usage, setUsage] = useState<UserUsage | null>(null)
+  const [usageError, setUsageError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    if (!showUsage || !users.length) return
+    const controller = new AbortController()
+    setUsage(null)
+    setUsageError(null)
+    listUserUsage(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setUsage(data)
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setUsageError('用量加载失败，' + errMsg(error))
+      })
+    return () => controller.abort()
+  }, [showUsage, users, attempt])
+
+  const total = (user: User) => {
+    const value = usage?.[user.id]
+    return value ? value.upload + value.download : 0
+  }
 
   const lastActive = (u: User) => {
     const login = u.last_login_at ? new Date(u.last_login_at).getTime() : 0
@@ -90,12 +114,17 @@ export default function Users() {
       key: 'traffic',
       width: 120,
       responsive: ['md'],
-      render: (_, u) => (u.traffic_upload_30d ?? 0) + (u.traffic_download_30d ?? 0) > 0 ? (
-        <span className="mono um-stack">
-          <span>↓ {formatBytes(u.traffic_download_30d ?? 0)}</span>
-          <small>↑ {formatBytes(u.traffic_upload_30d ?? 0)}</small>
-        </span>
-      ) : <span className="faint">—</span>,
+      sorter: usage ? (a, b) => total(a) - total(b) : undefined,
+      render: (_, u) => {
+        if (!usage) return <span className="faint">{usageError ? '不可用' : '加载中…'}</span>
+        const value = usage[u.id]
+        return total(u) > 0 ? (
+          <span className="mono um-stack">
+            <span>↓ {formatBytes(value.download)}</span>
+            <small>↑ {formatBytes(value.upload)}</small>
+          </span>
+        ) : <span className="faint">—</span>
+      },
     },
     {
       title: '最近活动',
@@ -124,7 +153,7 @@ export default function Users() {
 
   return (
     <>
-      <RequestState loading={loading} error={loadError} hasData={users.length > 0} empty={!loading && !loadError && users.length === 0} emptyDescription="暂无用户" onRetry={load}>
+      <RequestState loading={loading} error={loadError || (showUsage ? usageError : null)} hasData={users.length > 0} empty={!loading && !loadError && users.length === 0} emptyDescription="暂无用户" onRetry={loadError ? load : () => setAttempt((n) => n + 1)}>
         <Table<User>
           rowKey="id"
           className="um-table"

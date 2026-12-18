@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../../App'
-import { createUser, getMe, getOverview, getServersMeta, getSubscriptionSync, getUser, getUserAccess, getUserSubFetches, getUserTraffic, listClashProfiles, listUsers, listServers, listCustomNodes, previewClashConfig, resetSub, updateUserAccess, updateUser } from '../../../api'
+import { createUser, getMe, getOverview, getServersMeta, getSubscriptionSync, getUser, getUserAccess, getUserSubFetches, getUserTraffic, listClashProfiles, listUsers, listUserUsage, listServers, listCustomNodes, previewClashConfig, resetSub, updateUserAccess, updateUser } from '../../../api'
 import type { CustomNode, UserAccess } from '../../../api'
 import { TooltipProvider } from '../../../components/ui/tooltip'
 import { ThemePreferenceProvider } from '../../../themePreference'
@@ -13,7 +13,7 @@ import { copyToClipboard } from '../../../util'
 const NativeRequest = globalThis.Request
 vi.mock('../../../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../api')>(),
-  listUsers: vi.fn(), listServers: vi.fn(), listCustomNodes: vi.fn(), getMe: vi.fn(),
+  listUsers: vi.fn(), listUserUsage: vi.fn(), listServers: vi.fn(), listCustomNodes: vi.fn(), getMe: vi.fn(),
   getServersMeta: vi.fn(), getOverview: vi.fn(), createUser: vi.fn(),
   getUser: vi.fn(), getUserAccess: vi.fn(), getUserSubFetches: vi.fn(), getUserTraffic: vi.fn(), resetSub: vi.fn(), updateUserAccess: vi.fn(), updateUser: vi.fn(), getSubscriptionSync: vi.fn(),
   listClashProfiles: vi.fn(), previewClashConfig: vi.fn(),
@@ -61,6 +61,7 @@ beforeEach(() => {
   vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
   useAuth.setState({ token: 'test-token', user: admin })
   vi.mocked(listUsers).mockResolvedValue([admin, alice])
+  vi.mocked(listUserUsage).mockResolvedValue({})
   vi.mocked(listServers).mockResolvedValue([server])
   vi.mocked(getServersMeta).mockResolvedValue({ servers: [server], latest_agent_version: '1.0.0' })
   vi.mocked(getOverview).mockResolvedValue({ servers_total: 1, servers_online: 1, users_total: 2, users_enabled: 2, users_expiring: 0, inbounds_total: 2, outbounds_total: 0, rules_total: 0, cpu_percent: 0, mem_used: 0, mem_total: 0, mem_percent: 0, uptime_seconds: 0 })
@@ -88,6 +89,45 @@ beforeEach(() => {
   vi.mocked(copyToClipboard).mockResolvedValue(undefined)
 })
 afterEach(() => { cleanup(); routers.forEach((router) => router.dispose()); routers = []; useAuth.setState({ token: null, user: null }); vi.unstubAllGlobals() })
+
+describe('user usage', () => {
+  it('keeps accounts available on failure, retries only usage and sorts all rows', async () => {
+    vi.mocked(listUserUsage).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ 1: { upload: 10, download: 12 } })
+    mount('/admin/users')
+    await screen.findByText(/用量加载失败/)
+    expect(listUsers).toHaveBeenCalledWith(expect.any(AbortSignal), 'summary')
+    expect(screen.getByRole('link', { name: '管理 alice' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    fireEvent.click(await screen.findByRole('button', { name: /近 30 天/ }))
+    expect(screen.getAllByRole('link', { name: /^管理 / })[0].textContent).toBe('alice')
+    expect(listUsers).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels hidden requests and ignores stale failures after resize', async () => {
+    let reject!: (error: Error) => void
+    vi.mocked(listUserUsage).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    mount('/admin/users')
+    await waitFor(() => expect(listUserUsage).toHaveBeenCalledTimes(1))
+    const resize = (width: number) => {
+      vi.stubGlobal('innerWidth', width)
+      fireEvent(window, new Event('resize'))
+    }
+    resize(500)
+    expect(vi.mocked(listUserUsage).mock.calls[0][0]?.aborted).toBe(true)
+    resize(1024)
+    await screen.findByRole('button', { name: /近 30 天/ })
+    await act(async () => reject(new Error('stale')))
+    expect(screen.queryByText(/用量加载失败/)).toBeNull()
+    expect(listUserUsage).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips usage for an empty list', async () => {
+    vi.mocked(listUsers).mockResolvedValueOnce([])
+    mount('/admin/users')
+    await screen.findByText('暂无用户')
+    expect(listUserUsage).not.toHaveBeenCalled()
+  })
+})
 
 describe('user detail navigation', () => {
   it('opens a user by clicking the row and returns to the list with browser Back', async () => {

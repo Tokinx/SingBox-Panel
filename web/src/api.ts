@@ -340,8 +340,13 @@ interface UserBody {
   expire_at?: number | null
   enabled?: boolean
 }
-export const listUsers = (signal?: AbortSignal) =>
-  http.get<{ users: User[] }>('/api/admin/users', { signal }).then((r) => r.data.users)
+export const listUserOptions = (signal?: AbortSignal) =>
+  http.get<{ users: Pick<User, 'id' | 'email'>[] }>('/api/admin/users?view=picker', { signal }).then((r) => r.data.users)
+export type UserUsage = Record<number, { upload: number; download: number }>
+export const listUserUsage = (signal?: AbortSignal) =>
+  http.get<{ usage: UserUsage }>('/api/admin/users?view=usage', { signal }).then((r) => r.data.usage)
+export const listUsers = (signal?: AbortSignal, view?: 'summary') =>
+  http.get<{ users: User[] }>('/api/admin/users', { signal, params: { view } }).then((r) => r.data.users)
 export const getUser = (id: number, signal?: AbortSignal) =>
   http.get<{ user: User; subscription_url: string }>(`/api/admin/users/${id}`, { signal }).then((r) => r.data)
 export const createUser = (body: UserBody) =>

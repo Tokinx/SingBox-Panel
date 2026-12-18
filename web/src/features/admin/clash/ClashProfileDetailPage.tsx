@@ -12,7 +12,7 @@ import {
   errMsg,
   getClashProfile,
   listClashProfiles,
-  listUsers,
+  listUserOptions,
   previewClashConfig,
   updateClashProfile,
 } from '../../../api'
@@ -43,7 +43,7 @@ export default function ClashProfileDetailPage() {
   const [profile, setProfile] = useState<ClashProfileInput>(() => createDefaultClashProfileInput())
   const [savedSnapshot, setSavedSnapshot] = useState<string>('')
   const [defaultTemplateYaml, setDefaultTemplateYaml] = useState('')
-  const [users, setUsers] = useState<User[]>([])
+  const [users, setUsers] = useState<Pick<User, 'id' | 'email'>[]>([])
   const [previewUserId, setPreviewUserId] = useState<number>(0)
 
   const [loading, setLoading] = useState(true)
@@ -86,7 +86,7 @@ export default function ClashProfileDetailPage() {
 
     Promise.all([
       loadProfile,
-      listUsers(controller.signal).catch(() => [] as User[]),
+      listUserOptions(controller.signal).catch(() => [] as Pick<User, 'id' | 'email'>[]),
     ])
       .then(([{ profile: loadedProfile, defaultTpl }, userList]) => {
         if (controller.signal.aborted) return
@@ -265,6 +265,7 @@ export default function ClashProfileDetailPage() {
           <div className="clash-bar-preview-user">
             <span className="clash-field-label">预览用户</span>
             <Select
+              showSearch
               aria-label="预览用户"
               value={previewUserId || undefined}
               placeholder={users.length ? '选择用户' : '暂无可用用户'}

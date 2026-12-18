@@ -72,11 +72,15 @@ type userAccessResp struct {
 	NodeOrder      []userNodeOrderItem `json:"node_order"`
 }
 
-type userListItem struct {
+type userSummary struct {
 	model.User
 	NodeCount      int      `json:"node_count"`
 	ServerNames    []string `json:"server_names"`
 	ExternalGroups []string `json:"external_groups"`
+}
+
+type userListItem struct {
+	userSummary
 	// Subscription activity in the last 24 hours.
 	SubFetches24h int64 `json:"sub_fetches_24h"`
 	SubIPs24h     int64 `json:"sub_ips_24h"`
@@ -447,7 +451,7 @@ func (a *App) getUserAccess(c *gin.Context) {
 }
 
 func (a *App) userHasUsageStats(user *model.User) (bool, error) {
-	since := time.Now().Add(-30*24*time.Hour).UTC().Truncate(time.Hour)
+	since := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Hour)
 	var recorded int64
 	if err := a.db.Model(&model.TrafficUserHourly{}).
 		Where("user_id = ? AND bucket >= ? AND (upload > 0 OR download > 0)", user.ID, since).
@@ -832,6 +836,30 @@ func (a *App) validateUserNodeIDsWithPrevIPv6(u *model.User, prevIPv6IDs []uint)
 }
 
 func (a *App) listUsers(c *gin.Context) {
+	view := c.Query("view")
+	switch view {
+	case "picker":
+		var users []struct {
+			ID    uint   `json:"id"`
+			Email string `json:"email"`
+		}
+		if err := a.db.Model(&model.User{}).Select("id", "email").Order("id").Find(&users).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"users": users})
+		return
+	case "usage":
+		a.flushTraffic()
+		totals, err := userTrafficTotalsSince(a.db.WithContext(c.Request.Context()), time.Now().Add(-30*24*time.Hour))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"usage": totals})
+		return
+	}
+
 	var users []model.User
 	if err := a.db.Order("id").Find(&users).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -860,18 +888,6 @@ func (a *App) listUsers(c *gin.Context) {
 		return
 	}
 
-	activity, err := subscriptionActivitySince(a.db, time.Now().Add(-24*time.Hour))
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	a.flushTraffic()
-	traffic30d, err := userTrafficTotalsSince(a.db, time.Now().Add(-30*24*time.Hour))
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
 	inboundServers := make(map[uint]uint, len(inbounds))
 	serverInboundCounts := make(map[uint]int)
 	for i := range inbounds {
@@ -887,7 +903,7 @@ func (a *App) listUsers(c *gin.Context) {
 		serverIndex[s.ID] = i
 	}
 	summary := summarizeExternalNodes(nodes)
-	items := make([]userListItem, 0, len(users))
+	summaries := make([]userSummary, 0, len(users))
 	for i := range users {
 		count := 0
 		if len(users[i].InboundIDs) > 0 || len(users[i].InboundIPv6IDs) > 0 {
@@ -948,10 +964,30 @@ func (a *App) listUsers(c *gin.Context) {
 		}
 		externalCount, groups := summary.forUser(users[i].ID)
 		count += externalCount
-		recent := activity[users[i].ID]
-		usage := traffic30d[users[i].ID]
+		summaries = append(summaries, userSummary{User: users[i], NodeCount: count, ServerNames: names, ExternalGroups: groups})
+	}
+	if view == "summary" {
+		c.JSON(http.StatusOK, gin.H{"users": summaries})
+		return
+	}
+	activity, err := subscriptionActivitySince(a.db, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	a.flushTraffic()
+	traffic30d, err := userTrafficTotalsSince(a.db, time.Now().Add(-30*24*time.Hour))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	items := make([]userListItem, 0, len(users))
+	for _, summary := range summaries {
+		recent := activity[summary.ID]
+		usage := traffic30d[summary.ID]
 		items = append(items, userListItem{
-			User: users[i], NodeCount: count, ServerNames: names, ExternalGroups: groups, SubFetches24h: recent.Fetches, SubIPs24h: recent.IPs,
+			userSummary: summary, SubFetches24h: recent.Fetches, SubIPs24h: recent.IPs,
 			TrafficUpload30d: usage.Upload, TrafficDownload30d: usage.Download,
 		})
 	}
