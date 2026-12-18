@@ -1,3 +1,4 @@
+import { mountFallbackSession } from '../../../realtime/testSession'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getServerTraffic } from '../../../api'
@@ -17,6 +18,7 @@ const rates = { upload_rate: 512, download_rate: 1024 }
 let monotonicMs = 0
 let onTraffic: (message: SSEMessage) => void
 
+beforeEach(mountFallbackSession)
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(SERVER_TS)

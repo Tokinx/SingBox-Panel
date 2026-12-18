@@ -1,3 +1,4 @@
+import { mountFallbackSession } from '../../../realtime/testSession'
 import { useEffect, useRef } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -22,6 +23,7 @@ const server = {
 const metadata = (servers: Server[]) => ({ servers, users_total: 0, latest_agent_version: 'v1.0.7' })
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
 
+beforeEach(mountFallbackSession)
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
@@ -349,13 +351,13 @@ describe('Alpine sing-box install method guard', () => {
     expect(screen.getByRole('option', { name: 'DNF 源' }).getAttribute('aria-disabled')).not.toBe('true')
   })
 
-  it('guards batch sing-box updates when online servers are Alpine or mixed', async () => {
+  it('disables APT and DNF when all online servers are Alpine', async () => {
     vi.mocked(getServersSummary).mockResolvedValue(metadata([
       { ...server, id: 10, name: 'AlpineNode', online: true, load1: 0.1, os: 'Alpine Linux v3.22' } as Server,
       { ...server, id: 11, name: 'OfflineDebian', online: false, load1: 0, os: 'Debian GNU/Linux 12' } as Server,
     ]))
 
-    const { unmount } = render(<MemoryRouter><Servers /></MemoryRouter>)
+    render(<MemoryRouter><Servers /></MemoryRouter>)
     await screen.findByText('AlpineNode')
 
     fireEvent.keyDown(screen.getByRole('button', { name: /批量维护/ }), { key: 'Enter' })
@@ -365,8 +367,9 @@ describe('Alpine sing-box install method guard', () => {
     fireEvent.click(screen.getByRole('combobox', { name: '安装方式' }))
     expect((await screen.findByRole('option', { name: '官方 APT 源' })).getAttribute('aria-disabled')).toBe('true')
     expect(screen.getByRole('option', { name: '官方 DNF 源' }).getAttribute('aria-disabled')).toBe('true')
-    unmount()
+  })
 
+  it('warns on APT updates when online servers include both Alpine and Debian', async () => {
     vi.mocked(getServersSummary).mockResolvedValue(metadata([
       { ...server, id: 10, name: 'AlpineNode', online: true, load1: 0.1, os: 'Alpine Linux v3.22' } as Server,
       { ...server, id: 11, name: 'DebianNode', online: true, load1: 0.2, os: 'Debian GNU/Linux 12' } as Server,

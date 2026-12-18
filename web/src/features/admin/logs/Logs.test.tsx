@@ -1,3 +1,4 @@
+import { mountFallbackSession } from '../../../realtime/testSession'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -12,6 +13,7 @@ vi.mock('../../../api', async (importOriginal) => ({
 }))
 vi.mock('../../../useSSE', () => ({ useSSE: vi.fn(() => ({ connected: true })) }))
 
+beforeEach(mountFallbackSession)
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

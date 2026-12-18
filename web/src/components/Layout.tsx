@@ -8,7 +8,7 @@ import { useAuth } from '../store'
 import { useInstallPrompt } from '../pwa'
 import { getConsolePalette, parseConsoleTheme } from '../theme'
 import { useThemePreference } from '../themePreference'
-import { useServersSummary } from '../realtime/adminLive'
+import { useAdminLiveSession, useServersSummary } from '../realtime/adminLive'
 import { serverIdFromLocation } from '../serverNavigation'
 import logoLight from '../assets/logo.svg'
 import logoDark from '../assets/logo-dark.svg'
@@ -87,6 +87,7 @@ function AccountBar({ scope }: { scope: 'admin' | 'user' }) {
 }
 
 export default function AppLayout() {
+  useAdminLiveSession()
   const { user } = useAuth()
   const { pathname } = useLocation()
   const admin = user?.role === 'admin'

@@ -36,7 +36,9 @@ let request: AbortController | undefined
 let failures = 0
 let attempts = 0
 let paused = false
-let unwatch: (() => void) | undefined
+let session: { userID: number } | undefined
+let sentTopics = ''
+let pendingSync = false
 let acknowledged = ''
 let sent = ''
 const awaitingAuth: string[] = []
@@ -62,7 +64,14 @@ function send(type: 'auth' | 'reauth' | 'subscribe') {
     sent = useAuth.getState().token ?? ''
     awaitingAuth.push(sent)
   }
-  socket.send(JSON.stringify({ type, token: type === 'subscribe' ? undefined : sent, subscriptions: topics() }))
+  const subscriptions = topics()
+  const key = JSON.stringify(subscriptions)
+  if (type === 'subscribe' && key === sentTopics) return
+  sentTopics = key
+  socket.send(JSON.stringify({ type, token: type === 'subscribe' ? undefined : sent, subscriptions }))
+}
+function wantsSummary() {
+  return topics().some(t => t.topic === 'servers_summary')
 }
 function stopPolling() {
   window.clearInterval(poll)
@@ -71,7 +80,7 @@ function stopPolling() {
   request = undefined
 }
 export async function refreshSummary() {
-  if (request || document.hidden || !topics().some(t => t.topic === 'servers_summary')) return
+  if (!session || request || document.hidden || !wantsSummary()) return
   if (!state.fallback && socket) return
   const controller = new AbortController()
   request = controller
@@ -86,7 +95,10 @@ export async function refreshSummary() {
 }
 function fallback() {
   update({ fallback: true })
-  if (poll === undefined) {
+  startPolling()
+}
+function startPolling() {
+  if (state.fallback && !document.hidden && wantsSummary() && poll === undefined) {
     void refreshSummary()
     poll = window.setInterval(refreshSummary, 10_000)
   }
@@ -98,30 +110,31 @@ function disconnect() {
   window.clearTimeout(stable)
   const old = socket
   socket = undefined
-  acknowledged = sent = ''
+  acknowledged = sent = sentTopics = ''
   awaitingAuth.length = 0
   old?.close()
   update({ connected: false, paused })
 }
 function reconnect(handshakeFailed = true) {
-  if (!listeners.size || paused || document.hidden) return
+  if (!session || paused || document.hidden) return
   if (handshakeFailed && ++failures >= 3) fallback()
   const delay = state.fallback ? 60_000 : Math.min(30_000, 1000 * 2 ** attempts++)
   retry = window.setTimeout(connect, delay)
 }
-function deliver(id: number, event: SSEMessage, session?: string) {
+function deliver(id: number, event: SSEMessage, logSession?: string) {
   for (const l of listeners) {
     if (l.server_id !== id) continue
     const log = event.kind === 'log' || event.kind === 'log_error'
-    if (log !== (l.topic === 'server_logs') || (session && l.session_id !== session)) continue
+    if (log !== (l.topic === 'server_logs') || (logSession && l.session_id !== logSession)) continue
     l.receive?.(event)
   }
 }
 function connect() {
   window.clearTimeout(retry)
   retry = undefined
-  if (!listeners.size || socket || document.hidden || paused) return
-  if (!useAuth.getState().token || typeof WebSocket === 'undefined') { fallback(); return }
+  const owner = session
+  if (!owner || socket || document.hidden || paused) return
+  if (typeof WebSocket === 'undefined') { fallback(); return }
   const url = new URL('/api/admin/live/ws', location.href)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   let ws: WebSocket
@@ -146,6 +159,7 @@ function connect() {
       return
     }
     if (!state.connected) return
+    if ((m.type === 'summary_snapshot' || m.type === 'summary_delta') && !wantsSummary()) return
     if (m.type === 'summary_snapshot') update({ summary: m.data })
     else if (m.type === 'summary_delta' && state.summary) {
       const rows = new Map(state.summary.servers.map(s => [s.id, s]))
@@ -168,7 +182,7 @@ function connect() {
     disconnect()
     if (code === 4401) {
       await rotation
-      if (!listeners.size || socket) return
+      if (session !== owner || socket) return
       const auth = useAuth.getState()
       if (auth.token && auth.token !== old) connect()
       else auth.logout()
@@ -185,39 +199,80 @@ function resume() {
   }
   paused = false
   if (state.paused) update({ paused: false })
-  if (state.fallback) fallback()
+  startPolling()
   connect()
+}
+function endSession() {
+  session = undefined
+  rotation = undefined
+  window.clearTimeout(hidden)
+  document.removeEventListener('visibilitychange', resume)
+  window.removeEventListener('online', resume)
+  stopPolling()
+  paused = false
+  failures = attempts = 0
+  state = transport = empty
+  disconnect()
+}
+
+// The protected layout owns the transport. Routes only own their topics.
+export function useAdminLiveSession() {
+  useEffect(() => {
+    function syncAuth() {
+      const { token, user } = useAuth.getState()
+      if (!token || user?.role !== 'admin') {
+        if (session) endSession()
+        return
+      }
+      if (session && session.userID === user.id) {
+        if (socket?.readyState === 1) send('reauth')
+        else connect()
+        return
+      }
+      if (session) endSession()
+      const owner = { userID: user.id }
+      session = owner
+      const traffic = topics().find(t => t.topic === 'server_traffic')
+      if (traffic) update({ trafficID: traffic.server_id, trafficConnected: false })
+      document.addEventListener('visibilitychange', resume)
+      window.addEventListener('online', resume)
+      // StrictMode can mount and immediately dispose the first effect.
+      queueMicrotask(() => { if (session === owner) resume() })
+    }
+    const unwatch = useAuth.subscribe((next, prev) => {
+      if (next.token !== prev.token || next.user?.id !== prev.user?.id || next.user?.role !== prev.user?.role) syncAuth()
+    })
+    syncAuth()
+    return () => {
+      unwatch()
+      endSession()
+    }
+  }, [])
+}
+
+// React cleans up the outgoing route before mounting the next one. Send only
+// the final set so a shared summary keeps its delta stream across that gap.
+function syncTopics() {
+  if (pendingSync) return
+  pendingSync = true
+  queueMicrotask(() => {
+    pendingSync = false
+    if (!session) return
+    if (!wantsSummary()) {
+      stopPolling()
+      if (state.summary || state.error) update({ summary: undefined, error: undefined })
+    } else startPolling()
+    send('subscribe')
+  })
 }
 function subscribe(l: Listener) {
   listeners.add(l)
   if (l.topic === 'server_traffic') update({ trafficID: l.server_id, trafficConnected: false })
-  if (listeners.size === 1) {
-    document.addEventListener('visibilitychange', resume)
-    window.addEventListener('online', resume)
-    unwatch = useAuth.subscribe((next, prev) => {
-      if (next.token === prev.token) return
-      if (!next.token) { disconnect(); stopPolling(); update({ ...empty, summary: undefined }); return }
-      if (socket?.readyState === 1) send('reauth')
-      else connect()
-    })
-    resume()
-  } else {
-    send('subscribe')
-    if (state.fallback && l.topic === 'servers_summary') void refreshSummary()
-  }
+  syncTopics()
   return () => {
     listeners.delete(l)
     if (l.topic === 'server_traffic') update({ trafficID: topics().find(t => t.topic === 'server_traffic')?.server_id, trafficConnected: false })
-    if (listeners.size) { send('subscribe'); return }
-    document.removeEventListener('visibilitychange', resume)
-    window.removeEventListener('online', resume)
-    unwatch?.()
-    window.clearTimeout(hidden)
-    disconnect()
-    stopPolling()
-    state = transport = empty
-    paused = false
-    failures = attempts = 0
+    syncTopics()
   }
 }
 
