@@ -1,70 +1,52 @@
 package panel
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/tokinx/singbox-panel/internal/domain/model"
+	"github.com/tokinx/singbox-panel/internal/domain/protocol"
 )
 
-func TestSingboxReleaseCacheRefresh(t *testing.T) {
-	requests := 0
-	status := http.StatusOK
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests++
-		w.WriteHeader(status)
-		if status == http.StatusOK {
-			_ = json.NewEncoder(w).Encode([]githubRelease{
-				{TagName: "v1.15.0-alpha.4", Prerelease: true},
-				{TagName: "v1.14.1"},
-			})
-		}
-	}))
-	defer server.Close()
+func init() {
+	// Unrelated handler tests must never fetch real releases.
+	sbReleases.url = ""
+}
 
-	sbReleaseMutex.Lock()
-	previousURL, previousCache, previousTime := sbReleaseURL, sbReleaseCache, sbReleaseCacheTime
-	sbReleaseURL = server.URL
-	sbReleaseCache = SingboxLatestReleases{Stable: "1.14.0"}
-	sbReleaseCacheTime = time.Now().Add(-30 * time.Minute)
-	sbReleaseMutex.Unlock()
+func mockReleases(t *testing.T, handler http.HandlerFunc) *singboxReleaseCache {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	previous := sbReleases
+	cache := &singboxReleaseCache{url: server.URL, client: server.Client()}
+	cache.client.Timeout = 5 * time.Second
+	sbReleases = cache
 	t.Cleanup(func() {
-		sbReleaseMutex.Lock()
-		defer sbReleaseMutex.Unlock()
-		sbReleaseURL, sbReleaseCache, sbReleaseCacheTime = previousURL, previousCache, previousTime
+		sbReleases = previous
+		server.Close()
 	})
+	return cache
+}
 
-	if got := getLatestSingboxReleases(); got.Stable != "1.14.0" || requests != 0 {
-		t.Fatalf("fresh cache should be reused: releases=%+v, requests=%d", got, requests)
-	}
-
-	// Reproduce a panel that cached 1.14.0 two hours before checking again.
-	sbReleaseMutex.Lock()
-	sbReleaseCacheTime = time.Now().Add(-2 * time.Hour)
-	sbReleaseMutex.Unlock()
-	releases := getLatestSingboxReleases()
-	if releases.Stable != "1.14.1" || releases.Beta != "1.15.0-alpha.4" || requests != 1 {
-		t.Fatalf("expired cache should fetch current releases: releases=%+v, requests=%d", releases, requests)
-	}
-	if hasUpdate, latest := checkSingboxUpdate("1.14.0", releases); !hasUpdate || latest != "1.14.1" {
-		t.Fatalf("missing stable update: hasUpdate=%v, latest=%q", hasUpdate, latest)
-	}
-	if got := getLatestSingboxReleases(); got != releases || requests != 1 {
-		t.Fatalf("refreshed cache should be reused: releases=%+v, requests=%d", got, requests)
-	}
-
-	// A temporary GitHub failure must preserve the last successful result.
-	status = http.StatusServiceUnavailable
-	sbReleaseMutex.Lock()
-	sbReleaseCacheTime = time.Now().Add(-2 * time.Hour)
-	expiredAt := sbReleaseCacheTime
-	sbReleaseMutex.Unlock()
-	if got := getLatestSingboxReleases(); got != releases || requests != 2 {
-		t.Fatalf("failed refresh should preserve cached releases: releases=%+v, requests=%d", got, requests)
-	}
-	if !sbReleaseCacheTime.Equal(expiredAt) {
-		t.Fatal("failed refresh must not renew cache expiry")
+func waitForRefresh(t *testing.T, cache *singboxReleaseCache) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cache.mu.Lock()
+		busy := cache.refreshing
+		cache.mu.Unlock()
+		if !busy {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("refresh did not finish")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -169,5 +151,199 @@ func TestCheckSingboxUpdate_StaysOnSafeLine(t *testing.T) {
 	// A pre-release of the current line is not pushed to the next minor's alpha.
 	if hasUp, latest := checkSingboxUpdate("1.14.0-beta.3", SingboxLatestReleases{Beta: "1.15.0-alpha.10"}); hasUp {
 		t.Errorf("1.14 beta was offered next-minor alpha %q", latest)
+	}
+}
+
+func TestSingboxReleaseBackoff(t *testing.T) {
+	const valid = `[{"tag_name":"v1.15.0-alpha.4","prerelease":true},{"tag_name":"v1.14.1"}]`
+	responses := []struct {
+		status int
+		body   string
+	}{
+		{429, ""}, {503, ""}, {200, "{"}, {200, valid + "junk"}, {200, "[]"},
+		{200, `[{"tag_name":"v9.0.bad"}]`},
+		{200, `[{"tag_name":"v9.0.0-alpha.1"}]`},
+		{200, `[{"tag_name":"v99999999999999999999999.0.0"}]`},
+		{200, valid},
+	}
+	var calls atomic.Int32
+	cache := mockReleases(t, func(w http.ResponseWriter, r *http.Request) {
+		n := int(calls.Add(1))
+		if n == 1 {
+			<-r.Context().Done()
+			return
+		}
+		if n > len(responses)+1 {
+			t.Error("extra request")
+			return
+		}
+		response := responses[n-2]
+		w.WriteHeader(response.status)
+		_, _ = w.Write([]byte(response.body))
+	})
+	old := SingboxLatestReleases{Stable: "1.14.0", Beta: "1.15.0-alpha.3"}
+	cache.latest = old
+	cache.client.Timeout = 250 * time.Millisecond
+	for i := 0; i <= len(responses); i++ {
+		cache.next = time.Time{} // advance to the next retry window
+		start := time.Now()
+		var wg sync.WaitGroup
+		for range 32 {
+			wg.Go(func() { getLatestSingboxReleases() })
+		}
+		wg.Wait()
+		waitForRefresh(t, cache)
+		if i == 0 {
+			cache.client.Timeout = 5 * time.Second
+		}
+		if i < len(responses) {
+			delay := min(15*time.Minute, time.Minute<<i)
+			if cache.latest != old || cache.backoff != delay || cache.next.Before(start.Add(delay)) || cache.next.After(time.Now().Add(delay)) {
+				t.Fatalf("attempt %d: got %+v, backoff %v, next %v", i, cache.latest, cache.backoff, cache.next)
+			}
+			invalidateSingboxReleaseCache()
+		} else {
+			if cache.latest != (SingboxLatestReleases{Stable: "1.14.1", Beta: "1.15.0-alpha.4"}) || cache.backoff != 0 || cache.next.Before(start.Add(time.Hour)) {
+				t.Fatalf("failed recovery: %+v", cache.latest)
+			}
+			if update, version := checkSingboxUpdate("1.14.0", cache.latest); !update || version != "1.14.1" {
+				t.Fatal("missing update after recovery")
+			}
+		}
+		for range 32 {
+			getLatestSingboxReleases()
+		}
+		waitForRefresh(t, cache)
+		if got := int(calls.Load()); got != i+1 {
+			t.Fatalf("window %d: %d requests", i, got)
+		}
+	}
+}
+
+func releaseTestRouter(t *testing.T) (*gin.Engine, *Hub) {
+	db := testDB(t)
+	srv := model.Server{Name: "test", AgentToken: "local", SingboxInstalled: true, SingboxVersion: "1.14.0"}
+	if err := db.Create(&srv).Error; err != nil {
+		t.Fatal(err)
+	}
+	hub := NewHub(db)
+	a := &App{db: db, hub: hub, orch: NewOrchestrator(db, hub), serverOperations: newKeyedMutex[uint]()}
+	router := gin.New()
+	router.GET("/servers", a.listServers)
+	router.GET("/servers/:id", a.getServer)
+	router.POST("/install/:id", a.installSingbox)
+	router.GET("/status/:id", a.serverStatus)
+	return router, hub
+}
+
+func TestSingboxReleaseNonblockingHandlers(t *testing.T) {
+	router, _ := releaseTestRouter(t)
+	for _, stable := range []string{"", "1.14.1"} {
+		t.Run("cached="+stable, func(t *testing.T) {
+			gate := make(chan struct{})
+			var calls atomic.Int32
+			cache := mockReleases(t, func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				<-gate
+				_, _ = w.Write([]byte(`[{"tag_name":"v1.14.2"}]`))
+			})
+			cache.latest.Stable = stable
+			release := sync.OnceFunc(func() { close(gate) })
+			defer release()
+			done := make(chan *httptest.ResponseRecorder, 8)
+			for i := range 8 {
+				go func() {
+					w := httptest.NewRecorder()
+					router.ServeHTTP(w, httptest.NewRequest("GET", []string{"/servers", "/servers/1"}[i%2], nil))
+					done <- w
+				}()
+			}
+			deadline := time.After(2 * time.Second)
+			for range 8 {
+				select {
+				case w := <-done:
+					body := w.Body.String()
+					if w.Code != 200 || strings.Contains(body, `"singbox_has_update":true`) != (stable != "") || strings.Contains(body, `"singbox_latest_version"`) != (stable != "") || !strings.Contains(body, stable) {
+						t.Fatalf("unexpected response %s", body)
+					}
+				case <-deadline:
+					t.Fatal("handler waited for upstream")
+				}
+			}
+			release()
+			waitForRefresh(t, cache)
+			if calls.Load() != 1 || cache.latest.Stable != "1.14.2" {
+				t.Fatalf("requests=%d releases=%+v", calls.Load(), cache.latest)
+			}
+		})
+	}
+}
+
+func TestSingboxReleaseUpgradeDuringRefresh(t *testing.T) {
+	router, hub := releaseTestRouter(t)
+	var calls, active atomic.Int32
+	started := make(chan int32, 4)
+	gate := make(chan struct{})
+	cache := mockReleases(t, func(w http.ResponseWriter, _ *http.Request) {
+		if active.Add(1) != 1 {
+			t.Error("overlapping fetches")
+		}
+		defer active.Add(-1)
+		n := calls.Add(1)
+		started <- n
+		<-gate
+		if n == 1 {
+			_, _ = w.Write([]byte(`[{"tag_name":"v9.0.0"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"tag_name":"v1.14.2"}]`))
+	})
+	defer close(gate)
+	waitStart := func(want int32) {
+		t.Helper()
+		select {
+		case n := <-started:
+			if n != want {
+				t.Fatalf("request %d, want %d", n, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no background refresh")
+		}
+	}
+	cache.latest.Stable = "1.14.1"
+	cache.next = time.Now().Add(time.Hour)
+	connectedTestAgentWithData(hub, 1, protocol.CmdGetStatus, []byte(`{"singbox_installed":true,"singbox_version":"1.14.0"}`), t)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/status/1", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	waitStart(1)
+	connectedTestAgent(hub, 1, protocol.CmdInstallSingbox, t)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/install/1", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	cache.mu.Lock()
+	generation := cache.generation
+	cache.mu.Unlock()
+	if generation != 2 {
+		t.Fatal("upgrade did not invalidate in-flight response")
+	}
+	for range 10 {
+		invalidateSingboxReleaseCache()
+	}
+	gate <- struct{}{}
+	waitStart(2)
+	if got := getLatestSingboxReleases(); got.Stable != "1.14.1" {
+		t.Fatalf("obsolete result published: %+v", got)
+	}
+	gate <- struct{}{}
+	waitForRefresh(t, cache)
+	if calls.Load() != 2 || cache.latest.Stable != "1.14.2" {
+		t.Fatalf("requests=%d releases=%+v", calls.Load(), cache.latest)
 	}
 }

@@ -2,7 +2,9 @@ package panel
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,81 +23,115 @@ type SingboxLatestReleases struct {
 
 const singboxReleaseCacheTTL = time.Hour
 
-var (
-	sbReleaseURL       = "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=15"
-	sbReleaseCache     SingboxLatestReleases
-	sbReleaseCacheTime time.Time
-	sbReleaseMutex     sync.RWMutex
-)
+var sbReleases = &singboxReleaseCache{
+	url:    "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=15",
+	client: &http.Client{Timeout: 5 * time.Second},
+}
 
-// invalidateSingboxReleaseCache clears the cached latest versions so the next
-// read re-fetches from GitHub. Called after a sing-box install/upgrade to avoid
-// stale version comparisons until the cache expires.
-func invalidateSingboxReleaseCache() {
-	sbReleaseMutex.Lock()
-	defer sbReleaseMutex.Unlock()
-	sbReleaseCache = SingboxLatestReleases{}
-	sbReleaseCacheTime = time.Time{}
+type singboxReleaseCache struct {
+	url    string
+	client *http.Client
+
+	mu         sync.Mutex
+	latest     SingboxLatestReleases
+	next       time.Time
+	backoff    time.Duration
+	generation uint64
+	refreshing bool
 }
 
 func getLatestSingboxReleases() SingboxLatestReleases {
-	sbReleaseMutex.RLock()
-	if time.Since(sbReleaseCacheTime) < singboxReleaseCacheTTL && (sbReleaseCache.Stable != "" || sbReleaseCache.Beta != "") {
-		defer sbReleaseMutex.RUnlock()
-		return sbReleaseCache
+	return sbReleases.read(false)
+}
+
+func invalidateSingboxReleaseCache() {
+	sbReleases.read(true)
+}
+
+// Forced checks bypass the success TTL but still respect upstream backoff.
+func (c *singboxReleaseCache) read(force bool) SingboxLatestReleases {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if force {
+		c.generation++
+		if c.backoff == 0 {
+			c.next = time.Time{}
+		}
 	}
-	sbReleaseMutex.RUnlock()
-
-	sbReleaseMutex.Lock()
-	defer sbReleaseMutex.Unlock()
-
-	if time.Since(sbReleaseCacheTime) < singboxReleaseCacheTTL && (sbReleaseCache.Stable != "" || sbReleaseCache.Beta != "") {
-		return sbReleaseCache
+	if !c.refreshing && !time.Now().Before(c.next) {
+		c.refreshing = true
+		go c.refresh(c.generation)
 	}
+	return c.latest
+}
 
-	client := &http.Client{Timeout: 5 * time.Second}
-	req, err := http.NewRequest("GET", sbReleaseURL, nil)
+func (c *singboxReleaseCache) refresh(generation uint64) {
+	for {
+		result := c.fetch()
+		c.mu.Lock()
+		if generation != c.generation {
+			// Keep ownership of the single worker and coalesce all invalidations.
+			generation = c.generation
+			c.mu.Unlock()
+			continue
+		}
+		if result == (SingboxLatestReleases{}) {
+			c.backoff = min(15*time.Minute, max(time.Minute, 2*c.backoff))
+			c.next = time.Now().Add(c.backoff)
+		} else {
+			c.latest = result
+			c.backoff = 0
+			c.next = time.Now().Add(singboxReleaseCacheTTL)
+		}
+		c.refreshing = false
+		c.mu.Unlock()
+		return
+	}
+}
+
+var singboxTag = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-(alpha|beta|rc)\.(0|[1-9][0-9]{0,8}))?$`)
+
+func (c *singboxReleaseCache) fetch() SingboxLatestReleases {
+	var empty SingboxLatestReleases
+	req, err := http.NewRequest(http.MethodGet, c.url, nil)
 	if err != nil {
-		return sbReleaseCache
+		return empty
 	}
 	req.Header.Set("User-Agent", "singbox-panel")
-
-	resp, err := client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		return sbReleaseCache
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return empty
 	}
 	defer resp.Body.Close()
-
-	var releases []githubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
-		return sbReleaseCache
+	if resp.StatusCode != http.StatusOK {
+		return empty
 	}
 
-	var stable, beta string
+	const limit = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var releases []githubRelease
+	if err != nil || len(body) > limit || json.Unmarshal(body, &releases) != nil {
+		return empty
+	}
+
+	var result SingboxLatestReleases
 	for _, rel := range releases {
 		tag := strings.TrimPrefix(rel.TagName, "v")
-		if rel.Prerelease {
-			if beta == "" {
-				beta = tag
-			}
-		} else {
-			if stable == "" {
-				stable = tag
-			}
+		if !singboxTag.MatchString(tag) || rel.Prerelease != strings.Contains(tag, "-") {
+			return empty
 		}
-		if stable != "" && beta != "" {
+		if rel.Prerelease {
+			if result.Beta == "" {
+				result.Beta = tag
+			}
+		} else if result.Stable == "" {
+			result.Stable = tag
+		}
+		if result.Stable != "" && result.Beta != "" {
 			break
 		}
 	}
-
-	if stable != "" || beta != "" {
-		sbReleaseCache = SingboxLatestReleases{Stable: stable, Beta: beta}
-		sbReleaseCacheTime = time.Now()
-	}
-	return sbReleaseCache
+	return result
 }
 
 // compareSemver returns -1 if a < b, 0 if a == b, 1 if a > b.

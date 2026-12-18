@@ -593,8 +593,6 @@ func (a *App) installSingbox(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error(), "output": res.Output})
 		return
 	}
-	// Invalidate the release cache so the UI immediately reflects the new
-	// version instead of comparing against a stale "latest" until cache expiry.
 	invalidateSingboxReleaseCache()
 	// Once installed, push the panel's config ONLY if this server has protocols
 	// configured in the panel — never overwrite an existing config with an empty one.
@@ -870,6 +868,7 @@ func (a *App) serverStatus(c *gin.Context) {
 		return
 	}
 	a.hub.persistServerStatus(connection, status)
+	invalidateSingboxReleaseCache()
 	c.JSON(http.StatusOK, gin.H{"status": status})
 }
 

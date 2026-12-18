@@ -13,6 +13,11 @@ import (
 
 func connectedTestAgent(hub *Hub, serverID uint, expected protocol.MessageType, t *testing.T) {
 	t.Helper()
+	connectedTestAgentWithData(hub, serverID, expected, nil, t)
+}
+
+func connectedTestAgentWithData(hub *Hub, serverID uint, expected protocol.MessageType, data []byte, t *testing.T) {
+	t.Helper()
 	conn := &agentConn{
 		serverID: serverID,
 		send:     make(chan protocol.Envelope, 1),
@@ -28,7 +33,7 @@ func connectedTestAgent(hub *Hub, serverID uint, expected protocol.MessageType, 
 		conn.mu.Lock()
 		result := conn.pending[envelope.ID]
 		conn.mu.Unlock()
-		result <- protocol.CommandResultEvt{ID: envelope.ID, OK: true, Output: "done"}
+		result <- protocol.CommandResultEvt{ID: envelope.ID, OK: true, Output: "done", Data: data}
 	}()
 }
 
