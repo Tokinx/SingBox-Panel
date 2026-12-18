@@ -825,7 +825,13 @@ export const AutoComplete = forwardRef<
             value={value}
             onFocus={(event) => {
               props.onFocus?.(event)
-              setOpen(true)
+              // Allow tabbing back to the field, but skip initial dialog focus.
+              const dialog = event.currentTarget.closest('[role="dialog"]')
+              if (dialog?.contains(event.relatedTarget)) setOpen(true)
+            }}
+            onClick={(event) => {
+              props.onClick?.(event)
+              if (!event.defaultPrevented) setOpen(true)
             }}
             onKeyDown={(event) => {
               props.onKeyDown?.(event)
@@ -861,6 +867,10 @@ export const AutoComplete = forwardRef<
       </PopoverPrimitive.Anchor>
       <PopoverContent
         className="ui-autocomplete-dropdown p-1"
+        onInteractOutside={(event) => {
+          // The input is an anchor, so Radix treats it as outside the list.
+          if (event.target === inputRef.current) event.preventDefault()
+        }}
         id={id}
         align="start"
         onOpenAutoFocus={(event) => event.preventDefault()}
