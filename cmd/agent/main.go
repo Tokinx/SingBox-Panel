@@ -17,7 +17,7 @@ import (
 )
 
 // version is set via -ldflags "-X main.version=x.y.z".
-var version = "v1.2.0"
+var version = "v1.2.1"
 
 func main() {
 	var (
