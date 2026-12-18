@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/tokinx/singbox-panel/internal/domain/model"
 	"github.com/tokinx/singbox-panel/internal/domain/protocol"
@@ -239,5 +240,16 @@ func TestSubscriptionFetchIsRecorded(t *testing.T) {
 	db.Model(&model.SubscriptionFetch{}).Count(&remaining)
 	if remaining != 0 {
 		t.Fatalf("prune left %d rows", remaining)
+	}
+}
+
+type unsupportedTrafficDialect struct{ gorm.Dialector }
+
+func (unsupportedTrafficDialect) Name() string { return "unsupported" }
+
+func TestTrafficBucketExpressionRejectsOtherDialects(t *testing.T) {
+	db := &gorm.DB{Config: &gorm.Config{Dialector: unsupportedTrafficDialect{}}}
+	if expr, err := trafficBucketExpression(db, 60, 0); err == nil || expr != "" {
+		t.Fatalf("unexpected expression %q, error %v", expr, err)
 	}
 }

@@ -170,19 +170,12 @@ func (w *trafficWriter) dropUser(userID uint) {
 	}
 }
 
-func userTrafficUpsertSet(db *gorm.DB) clause.Set {
-	mysql := db.Dialector.Name() == "mysql"
+func userTrafficUpsertSet() clause.Set {
 	add := func(column string) clause.Assignment {
 		expr := fmt.Sprintf("traffic_user_hourly.%s + excluded.%s", column, column)
-		if mysql {
-			expr = fmt.Sprintf("%s + VALUES(%s)", column, column)
-		}
 		return clause.Assignment{Column: clause.Column{Name: column}, Value: gorm.Expr(expr)}
 	}
 	latest := clause.Assignment{Column: clause.Column{Name: "updated_at"}, Value: gorm.Expr("excluded.updated_at")}
-	if mysql {
-		latest.Value = gorm.Expr("VALUES(updated_at)")
-	}
 	return clause.Set{add("upload"), add("download"), latest}
 }
 
@@ -237,7 +230,7 @@ func writeUserTrafficBuckets(db *gorm.DB, values map[userBucketKey]userBucketVal
 			}
 			return a.Bucket.Before(b.Bucket)
 		})
-		return tx.Clauses(clause.OnConflict{Columns: userTrafficConflictColumns, DoUpdates: userTrafficUpsertSet(tx)}).
+		return tx.Clauses(clause.OnConflict{Columns: userTrafficConflictColumns, DoUpdates: userTrafficUpsertSet()}).
 			CreateInBatches(&rows, 200).Error
 	})
 }

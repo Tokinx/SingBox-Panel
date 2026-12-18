@@ -13,8 +13,7 @@ type InboundTrafficIdentity struct {
 	ID       uint   `gorm:"primaryKey"`
 	ServerID uint   `gorm:"not null;uniqueIndex:idx_inbound_traffic_identity,priority:1"`
 	Tag      string `gorm:"size:191;not null"`
-	// TagKey is the SHA-256 of Tag. Unlike the tag itself, a hexadecimal key has
-	// identical uniqueness semantics on case-insensitive MySQL collations.
+	// TagKey is the SHA-256 of the exact tag bytes used for per-server uniqueness.
 	TagKey    string `gorm:"size:64;not null;uniqueIndex:idx_inbound_traffic_identity,priority:2"`
 	InboundID uint   `gorm:"not null;index"`
 	CreatedAt time.Time

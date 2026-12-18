@@ -365,27 +365,17 @@ func applyServerTraffic(db *gorm.DB, serverID uint, snapshot *protocol.TrafficSn
 // trafficUpsertSet builds the conflict update for one bucket table. Bytes add
 // up, rates keep the maximum, and connection counts either keep the latest
 // (minute buckets) or the maximum (hourly rollups).
-func trafficUpsertSet(db *gorm.DB, table string, connectionsMax bool) clause.Set {
-	mysql := db.Dialector.Name() == "mysql"
+func trafficUpsertSet(table string, connectionsMax bool) clause.Set {
 	add := func(column string) clause.Assignment {
 		expr := fmt.Sprintf("%s.%s + excluded.%s", table, column, column)
-		if mysql {
-			expr = fmt.Sprintf("%s + VALUES(%s)", column, column)
-		}
 		return clause.Assignment{Column: clause.Column{Name: column}, Value: gorm.Expr(expr)}
 	}
 	greatest := func(column string) clause.Assignment {
 		expr := fmt.Sprintf("CASE WHEN excluded.%s > %s.%s THEN excluded.%s ELSE %s.%s END", column, table, column, column, table, column)
-		if mysql {
-			expr = fmt.Sprintf("GREATEST(%s, VALUES(%s))", column, column)
-		}
 		return clause.Assignment{Column: clause.Column{Name: column}, Value: gorm.Expr(expr)}
 	}
 	latest := func(column string) clause.Assignment {
 		expr := "excluded." + column
-		if mysql {
-			expr = fmt.Sprintf("VALUES(%s)", column)
-		}
 		return clause.Assignment{Column: clause.Column{Name: column}, Value: gorm.Expr(expr)}
 	}
 	connections := latest
@@ -486,21 +476,21 @@ func writeTrafficBuckets(db *gorm.DB, deltas []trafficBucketDelta) error {
 
 	return db.Transaction(func(tx *gorm.DB) error {
 		if len(minute) > 0 {
-			if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet(tx, "traffic_records", false)}).
+			if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_records", false)}).
 				CreateInBatches(&minute, 200).Error; err != nil {
 				return fmt.Errorf("upsert minute buckets: %w", err)
 			}
-			if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet(tx, "traffic_hourly", true)}).
+			if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_hourly", true)}).
 				CreateInBatches(&hourly, 200).Error; err != nil {
 				return fmt.Errorf("upsert hourly buckets: %w", err)
 			}
 		}
 		if len(fwdMinute) > 0 {
-			if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet(tx, "traffic_forward_records", false)}).
+			if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_forward_records", false)}).
 				CreateInBatches(&fwdMinute, 200).Error; err != nil {
 				return fmt.Errorf("upsert forward minute buckets: %w", err)
 			}
-			if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet(tx, "traffic_forward_hourly", true)}).
+			if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_forward_hourly", true)}).
 				CreateInBatches(&fwdHourly, 200).Error; err != nil {
 				return fmt.Errorf("upsert forward hourly buckets: %w", err)
 			}
@@ -651,12 +641,6 @@ func trafficBucketExpression(db *gorm.DB, stepSeconds, offsetSeconds int64) (str
 	switch db.Dialector.Name() {
 	case "sqlite":
 		return "(CAST(strftime('%s', bucket) AS INTEGER) + " + offset + ") / " + step, nil
-	case "mysql":
-		// Buckets are UTC DATETIME values. UNIX_TIMESTAMP would interpret them
-		// in the MySQL session timezone and shift calendar-day aggregation.
-		return "FLOOR((TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', bucket) + " + offset + ") / " + step + ")", nil
-	case "postgres":
-		return "FLOOR((EXTRACT(EPOCH FROM bucket) + " + offset + ") / " + step + ")", nil
 	default:
 		return "", fmt.Errorf("unsupported database driver %q", db.Dialector.Name())
 	}
