@@ -2,9 +2,10 @@ package panel
 
 import (
 	"fmt"
-	"strings"
 
 	"gorm.io/gorm"
+
+	"github.com/tokinx/singbox-panel/internal/config"
 )
 
 // Database compatibility preflight for version switches.
@@ -24,7 +25,7 @@ import (
 // reports whether this binary could run against it. It returns a human-readable
 // reason when it could not.
 func CheckDatabaseCompatibility(driver, dsn string) error {
-	db, err := openProbeDatabase(databaseProbeConfig{Driver: driver, DSN: dsn})
+	db, err := openProbeDatabase(config.DatabaseConfig{Driver: driver, DSN: dsn})
 	if err != nil {
 		return fmt.Errorf("无法打开数据库：%w", err)
 	}
@@ -37,32 +38,16 @@ func CheckDatabaseCompatibility(driver, dsn string) error {
 	// Reuse the exact ledger validation used at startup so a probe can never
 	// disagree with the real boot path.
 	_, _, _, err = validateSchemaMigrationHistory(db, applicationMigrations, false)
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
-// databaseProbeConfig is the subset of panel configuration the probe needs.
-type databaseProbeConfig struct {
-	Driver string
-	DSN    string
-}
-
-func openProbeDatabase(cfg databaseProbeConfig) (*gorm.DB, error) {
-	switch strings.ToLower(strings.TrimSpace(cfg.Driver)) {
-	case "", "sqlite":
-		path := sqliteFilePath(cfg.DSN)
-		if path == "" {
-			return nil, fmt.Errorf("数据库路径为空或为内存数据库")
-		}
-		return openSQLiteReadOnly(path)
-	case "mysql", "postgres":
-		// Network databases are only read by the check itself; an operator-managed
-		// database cannot be opened in a portable read-only mode, so the probe
-		// deliberately skips them rather than mutate anything.
-		return nil, fmt.Errorf("网络数据库请在升级前单独确认目标版本兼容性")
-	default:
-		return nil, fmt.Errorf("不支持的数据库驱动 %q", cfg.Driver)
+func openProbeDatabase(cfg config.DatabaseConfig) (*gorm.DB, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
+	path := sqliteFilePath(cfg.DSN)
+	if path == "" {
+		return nil, fmt.Errorf("数据库路径为空或为内存数据库")
+	}
+	return openSQLiteReadOnly(path)
 }

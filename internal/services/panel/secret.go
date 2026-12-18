@@ -14,20 +14,14 @@ import (
 // every user out on each restart).
 const jwtSecretFile = ".jwt_secret"
 
-// ResolveJWTSecret returns the secret used to sign session tokens.
-//
-// An explicit JWT_SECRET (config or env) always wins. Otherwise, for the
-// default SQLite deployment, a secret is generated once and persisted beside
-// the database so operators never have to supply one and sessions survive
-// restarts. Non-file databases must provide an explicit secret: an ephemeral
-// key would also make encrypted OneDrive authorization undecryptable after a
-// restart and could otherwise degrade to a public constant in derived keys.
+// ResolveJWTSecret preserves the original DSN-based secret location, including
+// for file: URIs, so upgrades do not rotate existing signing keys.
 func ResolveJWTSecret(cfg config.PanelConfig) (string, error) {
+	if err := cfg.Database.Validate(); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(cfg.JWTSecret) != "" {
 		return cfg.JWTSecret, nil
-	}
-	if cfg.Database.Driver != "sqlite" && cfg.Database.Driver != "" {
-		return "", fmt.Errorf("jwt_secret is required for %s databases", cfg.Database.Driver)
 	}
 
 	dir := filepath.Dir(cfg.Database.DSN)

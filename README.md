@@ -203,4 +203,6 @@ URI 入口接收单条节点分享链接，解析结果保存为独立的出站�
 
 ## 迁移选项
 
+面板仅支持 SQLite。可省略 `database.driver`，或将其设为 `sqlite`。环境变量 `SINGBOX_PANEL_DB_DRIVER` 会覆盖配置文件。若生效的驱动不是 SQLite，或 `database.dsn`、`SINGBOX_PANEL_DB_DSN` 指向可识别的网络数据库连接串，面板会在创建数据库和密钥前中止启动，避免误建空库。原有网络数据库的数据不会自动迁移，请先备份并完成数据迁移。
+
 SQLite 数据库升级默认在迁移前生成一致性备份。明确无需备份的部署可临时设置环境变量 `SINGBOX_PANEL_SKIP_MIGRATION_BACKUP=true`，或在配置的 `database` 下设置 `skip_migration_backup: true`。

@@ -79,7 +79,7 @@ func TestDatabaseProbeDoesNotModifyTheDatabase(t *testing.T) {
 
 func TestDatabaseProbeRejectsNonSQLiteDeployments(t *testing.T) {
 	err := CheckDatabaseCompatibility("postgres", "postgres://example")
-	if err == nil || !strings.Contains(err.Error(), "网络数据库") {
+	if err == nil || !strings.Contains(err.Error(), "仅支持 SQLite") {
 		t.Fatalf("network database probe should be refused explicitly: %v", err)
 	}
 }

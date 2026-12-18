@@ -16,18 +16,22 @@ import (
 // ResetAdminAuth is interactive only. Never seed a missing database or run
 // migrations while recovering access to an existing installation.
 func ResetAdminAuth(cfg config.PanelConfig) error {
+	if err := cfg.Database.Validate(); err != nil {
+		return err
+	}
+	path := sqliteFilePath(cfg.Database.DSN)
+	if path == "" {
+		return errors.New("重置管理员认证需要 SQLite 数据库文件")
+	}
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return errors.New("请在交互式终端中执行")
 	}
-	if cfg.Database.Driver == "sqlite" || cfg.Database.Driver == "" {
-		path := sqliteFilePath(cfg.Database.DSN)
-		if _, err := os.Stat(path); err != nil {
-			return err
-		}
-		if _, err := os.Stat(path + restoreMarkerSuffix); !os.IsNotExist(err) {
-			return errors.New("请先完成备份恢复")
-		}
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	if _, err := os.Stat(path + restoreMarkerSuffix); !os.IsNotExist(err) {
+		return errors.New("请先完成备份恢复")
 	}
 	db, err := openPanelDB(cfg, false)
 	if err != nil {

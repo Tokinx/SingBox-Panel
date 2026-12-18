@@ -12,8 +12,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"golang.org/x/crypto/bcrypt"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
@@ -28,27 +26,19 @@ func InitDB(cfg config.PanelConfig) (*gorm.DB, error) {
 }
 
 func openPanelDB(cfg config.PanelConfig, initialize bool) (*gorm.DB, error) {
-	var dial gorm.Dialector
-	var sqlitePath string
-	switch cfg.Database.Driver {
-	case "sqlite", "":
-		sqlitePath = sqliteFilePath(cfg.Database.DSN)
-		if sqlitePath != "" {
-			dir := filepath.Dir(sqlitePath)
-			if dir != "" && dir != "." {
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					return nil, fmt.Errorf("create sqlite dir: %w", err)
-				}
+	if err := cfg.Database.Validate(); err != nil {
+		return nil, err
+	}
+	sqlitePath := sqliteFilePath(cfg.Database.DSN)
+	if sqlitePath != "" {
+		dir := filepath.Dir(sqlitePath)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("create sqlite dir: %w", err)
 			}
 		}
-		dial = sqlite.Open(sqliteDSN(cfg.Database.DSN))
-	case "mysql":
-		dial = mysql.Open(cfg.Database.DSN)
-	case "postgres":
-		dial = postgres.Open(cfg.Database.DSN)
-	default:
-		return nil, fmt.Errorf("unsupported db driver %q", cfg.Database.Driver)
 	}
+	dial := sqlite.Open(sqliteDSN(cfg.Database.DSN))
 
 	db, err := gorm.Open(dial, &gorm.Config{
 		Logger:         newDatabaseLogger(log.New(os.Stdout, "\r\n", log.LstdFlags), gormlogger.Warn),
@@ -62,19 +52,8 @@ func openPanelDB(cfg config.PanelConfig, initialize bool) (*gorm.DB, error) {
 			return nil, fmt.Errorf("protect sqlite database: %w", err)
 		}
 	}
-	if strings.EqualFold(cfg.Database.Driver, "sqlite") || cfg.Database.Driver == "" {
-		if err := configureSQLitePool(db); err != nil {
-			return nil, err
-		}
-	} else {
-		sqlDB, err := db.DB()
-		if err != nil {
-			return nil, fmt.Errorf("get database pool: %w", err)
-		}
-		sqlDB.SetMaxOpenConns(cfg.Database.MaxOpenConns)
-		sqlDB.SetMaxIdleConns(cfg.Database.MaxIdleConns)
-		sqlDB.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
-		sqlDB.SetConnMaxIdleTime(cfg.Database.ConnMaxIdleTime)
+	if err := configureSQLitePool(db); err != nil {
+		return nil, err
 	}
 	if !initialize {
 		return db, nil

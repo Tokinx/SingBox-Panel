@@ -1,10 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 )
 
 func TestPanelConfigValidateRequiresHTTPSOutsideDevelopment(t *testing.T) {
@@ -40,39 +41,74 @@ func TestPanelConfigValidateRejectsAmbiguousURLs(t *testing.T) {
 	}
 }
 
-func TestDatabasePoolConfigLoadsDurationsAndEnvironment(t *testing.T) {
+func TestLoadRejectsNetworkDatabaseWithoutExposingCredentials(t *testing.T) {
+	const secret = "private-value"
 	path := filepath.Join(t.TempDir(), "panel.yaml")
-	if err := os.WriteFile(path, []byte(`
-environment: development
-base_url: http://127.0.0.1:8080
-database:
-  driver: postgres
-  dsn: test
-  max_open_conns: 40
-  max_idle_conns: 12
-  conn_max_lifetime: 45m
-  conn_max_idle_time: 7m
-`), 0o600); err != nil {
-		t.Fatal(err)
+	check := func(err error, field string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "仅支持 SQLite") ||
+			!strings.Contains(err.Error(), "database."+field) ||
+			!strings.Contains(err.Error(), "SINGBOX_PANEL_DB_"+strings.ToUpper(field)) ||
+			strings.Contains(err.Error(), secret) {
+			t.Fatalf("unexpected database error: %v", err)
+		}
 	}
-	t.Setenv("SINGBOX_PANEL_DB_MAX_OPEN_CONNS", "50")
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
+	for _, driver := range []string{"mysql", " Postgres ", "sqlite3", secret} {
+		t.Setenv("SINGBOX_PANEL_DB_DRIVER", "")
+		t.Setenv("SINGBOX_PANEL_DB_DSN", "")
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("database:\n  driver: %q\n  dsn: %q\n", driver, secret)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		check(err, "driver")
+		t.Setenv("SINGBOX_PANEL_DB_DRIVER", driver)
+		_, err = Load("")
+		check(err, "driver")
+		check((PanelConfig{Database: DatabaseConfig{Driver: driver}}).Validate(), "driver")
 	}
-	if cfg.Database.MaxOpenConns != 50 || cfg.Database.MaxIdleConns != 12 ||
-		cfg.Database.ConnMaxLifetime != 45*time.Minute || cfg.Database.ConnMaxIdleTime != 7*time.Minute {
-		t.Fatalf("unexpected pool config: %+v", cfg.Database)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
+	for _, driver := range []string{"", "sqlite"} {
+		for _, dsn := range []string{
+			"Postgres://user:private-value@db/main", "custom+db://private-value",
+			"private-value@tcp(localhost)/db", "private-value@unix(/tmp/mysql.sock)/db",
+			"private-value@cloudsql(project:region:db)/db", "user:private-value@/db",
+			"host=private-value dbname=db", "user=private-value host=db", "host=db password=private-value",
+			"host=private-value port=5432", "sslmode=require HOST=private-value",
+		} {
+			t.Setenv("SINGBOX_PANEL_DB_DRIVER", "")
+			t.Setenv("SINGBOX_PANEL_DB_DSN", "")
+			if err := os.WriteFile(path, []byte(fmt.Sprintf("database:\n  driver: %q\n  dsn: %q\n", driver, dsn)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			check(err, "dsn")
+			t.Setenv("SINGBOX_PANEL_DB_DSN", dsn)
+			_, err = Load("")
+			check(err, "dsn")
+		}
 	}
 }
 
-func TestDatabasePoolConfigRejectsInvalidEnvironmentValue(t *testing.T) {
-	t.Setenv("SINGBOX_PANEL_DB_CONN_MAX_LIFETIME", "tomorrow")
-	if _, err := Load(""); err == nil {
-		t.Fatal("invalid pool duration was accepted")
+func TestLoadSQLitePathsAndDriverNormalization(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.yaml")
+	t.Setenv("SINGBOX_PANEL_DB_DSN", "")
+	for _, driver := range []string{"", "sqlite", " SQLITE "} {
+		for _, dsn := range []string{"panel@home.db", "./data/a:b@c.db", "/tmp/host=db user=test.db", "file:panel@home.db", "file:///tmp/panel.db", ":memory:"} {
+			if err := os.WriteFile(path, []byte(fmt.Sprintf("database:\n  driver: %q\n  dsn: %q\n", driver, dsn)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SINGBOX_PANEL_DB_DRIVER", "")
+			cfg, err := Load(path)
+			if err != nil || cfg.Database.Driver != "sqlite" || cfg.Database.DSN != dsn {
+				t.Fatalf("load %q %q: %+v, %v", driver, dsn, cfg.Database, err)
+			}
+		}
+	}
+	t.Setenv("SINGBOX_PANEL_DB_DRIVER", " SQLITE ")
+	if err := os.WriteFile(path, []byte("database:\n  driver: postgres\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(path); err != nil || cfg.Database.Driver != "sqlite" {
+		t.Fatalf("env override: %v", err)
 	}
 }
 

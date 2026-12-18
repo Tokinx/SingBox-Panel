@@ -60,11 +60,38 @@ func TestResolveJWTSecretExplicitWins(t *testing.T) {
 	}
 }
 
-func TestResolveJWTSecretRequiresExplicitSecretForNetworkDatabase(t *testing.T) {
+func TestResolveJWTSecretRejectsNonSQLiteBeforeReadingOrWriting(t *testing.T) {
+	dir := t.TempDir()
 	for _, driver := range []string{"mysql", "postgres"} {
-		cfg := config.PanelConfig{Database: config.DatabaseConfig{Driver: driver, DSN: "example"}}
-		if _, err := ResolveJWTSecret(cfg); err == nil {
-			t.Fatalf("%s without jwt_secret was accepted", driver)
+		for _, secret := range []string{"", "explicit-secret"} {
+			cfg := config.PanelConfig{JWTSecret: secret, Database: config.DatabaseConfig{Driver: driver, DSN: filepath.Join(dir, "missing", "panel.db")}}
+			if got, err := ResolveJWTSecret(cfg); err == nil || got != "" {
+				t.Fatalf("accepted %s database", driver)
+			}
 		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected filesystem changes: %v, %v", entries, err)
+	}
+}
+
+func TestResolveJWTSecretReusesRawFileURIKey(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := config.PanelConfig{Database: config.DatabaseConfig{Driver: " SQLITE ", DSN: "file:data/panel.db"}}
+	if err := os.Mkdir("file:data", 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join("file:data", jwtSecretFile)
+	if err := os.WriteFile(oldPath, []byte("existing-key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := ResolveJWTSecret(cfg); err != nil || key != "existing-key" {
+		t.Fatalf("legacy key not reused: %v", err)
+	}
+	if _, err := os.Stat("data"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected data directory: %v", err)
+	}
+	if key, err := os.ReadFile(oldPath); err != nil || string(key) != "existing-key" {
+		t.Fatal("legacy key changed")
 	}
 }

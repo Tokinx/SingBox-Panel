@@ -157,7 +157,7 @@ Agent 不进入容器，sing-box 的安装、启停、更新、配置下发、�
 
 ## 数据与备份
 
-默认使用 SQLite，整个 `/app/data` 目录必须持久化，包含数据库、`.jwt_secret`、数据库迁移备份及恢复文件，不能只挂载数据库文件。`docker run` 示例使用 `singbox-panel-data` 卷；Compose 示例使用项目管理的 `panel-data` 卷，实际名称通常为 `<项目名>_panel-data`。
+使用 SQLite 数据库，整个 `/app/data` 目录必须持久化，包含数据库、`.jwt_secret`、数据库迁移备份及恢复文件，不能只挂载数据库文件。`docker run` 示例使用 `singbox-panel-data` 卷；Compose 示例使用项目管理的 `panel-data` 卷，实际名称通常为 `<项目名>_panel-data`。
 
 这两种方式默认使用不同的数据卷。切换方式时先备份，再在新实例恢复，或明确复用已有数据卷；不要让两个面板同时写入同一 SQLite 数据库。
 

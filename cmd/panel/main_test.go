@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,5 +81,31 @@ func TestLoadRuntimeConfigUsesRecoveredSigningKey(t *testing.T) {
 				t.Fatalf("signing key changed on the next restart: %v", err)
 			}
 		})
+	}
+}
+
+func TestLoadRuntimeConfigRejectsDatabaseBeforeCreatingFiles(t *testing.T) {
+	t.Setenv("JWT_SECRET", "")
+	t.Setenv("SINGBOX_PANEL_JWT_SECRET", "")
+	t.Setenv("BASE_URL", "https://panel.example.com")
+	t.Setenv("SINGBOX_PANEL_DB_DSN", "")
+	t.Setenv("SINGBOX_PANEL_DB_DRIVER", "")
+	for _, driver := range []string{"mysql", "sqlite"} {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		dsn := "missing/panel.db"
+		if driver == "sqlite" {
+			dsn = "user:private-value@/panel.db"
+		}
+		if err := os.WriteFile("panel.yaml", []byte(fmt.Sprintf("database:\n  driver: %q\n  dsn: %q\n", driver, dsn)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadRuntimeConfig("panel.yaml"); err == nil || !strings.Contains(err.Error(), "仅支持 SQLite") || strings.Contains(err.Error(), "private-value") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "panel.yaml" {
+			t.Fatalf("unexpected filesystem changes: %v, %v", entries, err)
+		}
 	}
 }

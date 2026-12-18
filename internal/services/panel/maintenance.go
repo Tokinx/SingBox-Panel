@@ -68,7 +68,7 @@ func httpGetGitHub(url string, timeout time.Duration) (*http.Response, error) {
 // file-backed SQLite deployment — the only kind backup/restore/self-update
 // support. Callers phrase their own user-facing message on false.
 func (a *App) sqliteDBPath() (string, bool) {
-	if d := a.cfg.Database.Driver; d != "" && d != "sqlite" {
+	if a.cfg.Database.Validate() != nil {
 		return "", false
 	}
 	p := sqliteFilePath(a.cfg.Database.DSN)
@@ -192,10 +192,6 @@ func panelDeployment() string {
 func (a *App) maintenanceInfo(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	supported, reason := selfUpdateSupported()
-	driver := a.cfg.Database.Driver
-	if driver == "" {
-		driver = "sqlite"
-	}
 	refresh := c.Query("refresh") == "1" || strings.EqualFold(c.Query("refresh"), "true")
 	resp := gin.H{
 		"deployment":          panelDeployment(),
@@ -206,7 +202,7 @@ func (a *App) maintenanceInfo(c *gin.Context) {
 		"update_supported":    supported,
 		"reinstall_supported": supported,
 		"instance_id":         a.startedAt.UTC().Format(time.RFC3339Nano),
-		"db_driver":           driver,
+		"db_driver":           "sqlite",
 		"uptime_seconds":      int64(time.Since(a.startedAt).Seconds()),
 	}
 	if !supported {

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -51,21 +52,38 @@ type PanelConfig struct {
 	Subscription SubConfig      `yaml:"subscription"`
 }
 
-// DatabaseConfig selects the backing store.
+// DatabaseConfig describes the SQLite database.
 type DatabaseConfig struct {
-	// Driver: sqlite | mysql | postgres.
+	// Keep Driver so legacy configurations cannot silently open a new SQLite file.
 	Driver string `yaml:"driver"`
-	// DSN: for sqlite, a file path (e.g. ./data/singbox-panel.db); otherwise a full DSN.
-	DSN string `yaml:"dsn"`
+	DSN    string `yaml:"dsn"`
 	// SkipMigrationBackup is an explicit operator override. Normal upgrades
 	// continue to create a consistent SQLite snapshot before migration.
 	SkipMigrationBackup bool `yaml:"skip_migration_backup,omitempty"`
-	// Pool settings apply to MySQL and Postgres. SQLite is always constrained
-	// to one connection to preserve deterministic transaction ordering.
-	MaxOpenConns    int           `yaml:"max_open_conns"`
-	MaxIdleConns    int           `yaml:"max_idle_conns"`
-	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`
-	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time"`
+}
+
+var (
+	uriScheme = regexp.MustCompile(`^[a-z][a-z0-9+.\-]*://`)
+	pgHost    = regexp.MustCompile(`(^|\s)host\s*=`)
+	pgOption  = regexp.MustCompile(`(^|\s)(dbname|user|password|port|sslmode)\s*=`)
+)
+
+// Validate runs before any filesystem access, including JWT secret creation.
+// Never include the supplied driver or DSN in errors. Both may contain credentials.
+func (db DatabaseConfig) Validate() error {
+	driver := strings.ToLower(strings.TrimSpace(db.Driver))
+	if driver != "" && driver != "sqlite" {
+		return fmt.Errorf("仅支持 SQLite，请检查 database.driver / SINGBOX_PANEL_DB_DRIVER。为避免误建空库或丢失数据，已中止启动")
+	}
+	dsn := strings.ToLower(strings.TrimSpace(db.DSN))
+	first, _, _ := strings.Cut(dsn, "/")
+	if (uriScheme.MatchString(dsn) && !strings.HasPrefix(dsn, "file://")) ||
+		strings.Contains(dsn, "@tcp(") || strings.Contains(dsn, "@unix(") || strings.Contains(dsn, "@cloudsql(") ||
+		(!strings.HasPrefix(dsn, "file:") && strings.Contains(first, ":") && strings.Contains(first, "@")) ||
+		(pgHost.MatchString(dsn) && pgOption.MatchString(dsn)) {
+		return fmt.Errorf("仅支持 SQLite，请检查 database.dsn / SINGBOX_PANEL_DB_DSN 是否为本地数据库路径。为避免误建空库或丢失数据，已中止启动")
+	}
+	return nil
 }
 
 // AdminBootstrap seeds the first admin account on an empty database.
@@ -90,12 +108,8 @@ func Default() PanelConfig {
 		WebDir:      "./web/dist",
 		Timezone:    DefaultTimezone,
 		Database: DatabaseConfig{
-			Driver:          "sqlite",
-			DSN:             "./data/singbox-panel.db",
-			MaxOpenConns:    25,
-			MaxIdleConns:    10,
-			ConnMaxLifetime: 30 * time.Minute,
-			ConnMaxIdleTime: 5 * time.Minute,
+			Driver: "sqlite",
+			DSN:    "./data/singbox-panel.db",
 		},
 		Subscription: SubConfig{
 			PathPrefix: "/api/sub",
@@ -103,8 +117,7 @@ func Default() PanelConfig {
 	}
 }
 
-// Load reads a YAML config file, applies defaults for missing fields, then
-// overlays environment variables (SINGBOX_PANEL_*).
+// Load overlays environment variables on YAML and validates the effective database before applying defaults.
 func Load(path string) (PanelConfig, error) {
 	cfg := Default()
 	if path != "" {
@@ -117,6 +130,9 @@ func Load(path string) (PanelConfig, error) {
 		}
 	}
 	if err := applyEnv(&cfg); err != nil {
+		return cfg, err
+	}
+	if err := cfg.Database.Validate(); err != nil {
 		return cfg, err
 	}
 	applyDefaults(&cfg)
@@ -178,36 +194,6 @@ func applyEnv(cfg *PanelConfig) error {
 		}
 		cfg.Database.SkipMigrationBackup = parsed
 	}
-	for _, item := range []struct {
-		name string
-		dest *int
-	}{
-		{"SINGBOX_PANEL_DB_MAX_OPEN_CONNS", &cfg.Database.MaxOpenConns},
-		{"SINGBOX_PANEL_DB_MAX_IDLE_CONNS", &cfg.Database.MaxIdleConns},
-	} {
-		if v := firstEnv(item.name); v != "" {
-			parsed, err := strconv.Atoi(v)
-			if err != nil {
-				return fmt.Errorf("%s must be an integer: %w", item.name, err)
-			}
-			*item.dest = parsed
-		}
-	}
-	for _, item := range []struct {
-		name string
-		dest *time.Duration
-	}{
-		{"SINGBOX_PANEL_DB_CONN_MAX_LIFETIME", &cfg.Database.ConnMaxLifetime},
-		{"SINGBOX_PANEL_DB_CONN_MAX_IDLE_TIME", &cfg.Database.ConnMaxIdleTime},
-	} {
-		if v := firstEnv(item.name); v != "" {
-			parsed, err := time.ParseDuration(v)
-			if err != nil {
-				return fmt.Errorf("%s must be a duration: %w", item.name, err)
-			}
-			*item.dest = parsed
-		}
-	}
 	if v := firstEnv("ADMIN", "SINGBOX_PANEL_ADMIN_EMAIL"); v != "" {
 		cfg.Admin.Email = v
 	}
@@ -224,23 +210,9 @@ func applyDefaults(cfg *PanelConfig) {
 	if cfg.Listen == "" {
 		cfg.Listen = ":8080"
 	}
-	if cfg.Database.Driver == "" {
-		cfg.Database.Driver = "sqlite"
-	}
-	if cfg.Database.Driver == "sqlite" && cfg.Database.DSN == "" {
+	cfg.Database.Driver = "sqlite"
+	if cfg.Database.DSN == "" {
 		cfg.Database.DSN = "./data/singbox-panel.db"
-	}
-	if cfg.Database.MaxOpenConns == 0 {
-		cfg.Database.MaxOpenConns = 25
-	}
-	if cfg.Database.MaxIdleConns == 0 {
-		cfg.Database.MaxIdleConns = 10
-	}
-	if cfg.Database.ConnMaxLifetime == 0 {
-		cfg.Database.ConnMaxLifetime = 30 * time.Minute
-	}
-	if cfg.Database.ConnMaxIdleTime == 0 {
-		cfg.Database.ConnMaxIdleTime = 5 * time.Minute
 	}
 	if cfg.Subscription.PathPrefix == "" {
 		cfg.Subscription.PathPrefix = "/api/sub"
@@ -304,12 +276,8 @@ func (cfg PanelConfig) TrustedProxyPrefixes() ([]netip.Prefix, error) {
 // TLS terminates at the configured reverse proxy, so the panel itself still
 // listens on HTTP internally; BaseURL is the externally reachable origin.
 func (cfg PanelConfig) Validate() error {
-	if cfg.Database.MaxOpenConns < 0 || cfg.Database.MaxIdleConns < 0 ||
-		cfg.Database.ConnMaxLifetime < 0 || cfg.Database.ConnMaxIdleTime < 0 {
-		return fmt.Errorf("database pool settings must not be negative")
-	}
-	if cfg.Database.MaxOpenConns > 0 && cfg.Database.MaxIdleConns > cfg.Database.MaxOpenConns {
-		return fmt.Errorf("database max_idle_conns must not exceed max_open_conns")
+	if err := cfg.Database.Validate(); err != nil {
+		return err
 	}
 	if tz := strings.TrimSpace(cfg.Timezone); tz != "" {
 		if _, err := time.LoadLocation(tz); err != nil {
