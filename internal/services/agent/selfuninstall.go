@@ -23,6 +23,7 @@ else
 fi
 rm -f /usr/local/bin/singbox-panel-agent
 rm -rf /etc/singbox-panel-agent
+rm -rf /var/lib/singbox-panel-agent
 rm -f /etc/systemd/system/singbox-panel-agent.service
 rm -f /etc/systemd/system/singbox-panel-agent-uninstall.service
 rm -f /etc/init.d/singbox-panel-agent

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // Config configures an Agent.
 type Config struct {
 	PanelURL     string
+	StateFile    string
 	Token        string
 	Insecure     bool
 	AgentVersion string
@@ -45,6 +47,8 @@ func New(cfg Config) *Agent {
 	}
 	a.traffic.lastFreeze = time.Now()
 	a.client = NewClient(cfg.PanelURL, cfg.Token, cfg.Insecure)
+	a.traffic.openState(cfg.StateFile, a.client.wsURL, cfg.Token)
+	a.client.OnServerIdentity = a.traffic.bindServer
 	a.client.Register = a.register
 	a.client.Heartbeat = a.heartbeat
 	a.client.OnCommand = a.onCommand
@@ -61,21 +65,24 @@ func New(cfg Config) *Agent {
 
 // Run blocks until ctx is cancelled.
 func (a *Agent) Run(ctx context.Context) {
-	go a.traffic.run(ctx)
+	var workers sync.WaitGroup
+	workers.Go(func() { a.traffic.run(ctx) })
 	// sing-box 1.14+ API service: per-user attribution and exact final totals
 	// for closing connections. Without it the Clash poll alone keeps per-port
 	// accounting working.
-	go newStatsStream(a.traffic).run(ctx)
+	workers.Go(func() { newStatsStream(a.traffic).run(ctx) })
 	// Push high-frequency traffic snapshots every 3s, independent of the 10s
 	// heartbeat. This lets the panel capture short-lived rate spikes without
 	// bloating the heartbeat payload.
-	go a.trafficReportLoop(ctx)
+	workers.Go(func() { a.trafficReportLoop(ctx) })
 	// Ensure log stream stops when the agent exits.
 	go func() {
 		<-ctx.Done()
 		a.logStream.stop()
 	}()
 	a.client.Run(ctx)
+	workers.Wait()
+	a.traffic.FlushState()
 }
 
 // trafficReportLoop sends a TrafficEvt every 3 seconds. The heartbeat still
@@ -88,8 +95,9 @@ func (a *Agent) trafficReportLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			a.reportTraffic()
+		case now := <-ticker.C:
+			a.reportTrafficAt(now, false)
+			a.traffic.checkpoint(now, a.client.activeSession.Load() != 0)
 		}
 	}
 }

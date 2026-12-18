@@ -21,12 +21,14 @@ var version = "v1.1.2"
 
 func main() {
 	var (
+		stateFlag *string
 		urlFlag   = flag.String("url", "", "panel base URL, e.g. https://panel.example.com")
 		tokenFlag = flag.String("token", "", "agent token")
 		confFlag  = flag.String("config", "/etc/singbox-panel-agent/agent.conf", "agent config file (KEY=VALUE)")
 		insecure  = flag.Bool("insecure", false, "skip TLS verification (development environment only)")
 		showVer   = flag.Bool("version", false, "print version and exit")
 	)
+	flag.Func("state-file", "traffic state file (empty disables persistence)", func(value string) error { stateFlag = &value; return nil })
 	flag.Parse()
 
 	if *showVer {
@@ -57,6 +59,7 @@ func main() {
 	log.Printf("singbox-panel-agent %s starting; panel=%s", version, panelURL)
 	a := agent.New(agent.Config{
 		PanelURL:     panelURL,
+		StateFile:    resolveStateFile(stateFlag, fileConf),
 		Token:        token,
 		Insecure:     insecureVal,
 		AgentVersion: version,
@@ -94,4 +97,18 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// Presence matters: an explicit empty value disables persistence.
+func resolveStateFile(override *string, conf map[string]string) string {
+	if override != nil {
+		return strings.TrimSpace(*override)
+	}
+	if value, ok := os.LookupEnv("SINGBOX_PANEL_STATE_FILE"); ok {
+		return strings.TrimSpace(value)
+	}
+	if value, ok := conf["STATE_FILE"]; ok {
+		return strings.TrimSpace(value)
+	}
+	return agent.DefaultStateFile
 }

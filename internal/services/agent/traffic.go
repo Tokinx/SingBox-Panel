@@ -24,6 +24,7 @@ import (
 const maxTrafficResponseSize = 16 << 20
 
 type trafficSampler struct {
+	trafficStore
 	mu                   sync.Mutex
 	buckets              map[int64]*collectedTrafficBucket
 	accountingSession    string
@@ -335,11 +336,15 @@ func (s *trafficSampler) ingestWithLayoutAt(endpoint string, counters clashTraff
 		sampleSeconds = 1
 	}
 	b := s.bucket(now)
+	oldUpload, oldDownload := b.Upload, b.Download
 	if s.haveSample && !s.connectionAccounting {
 		b.Upload += counterDelta(counters.UploadTotal, s.lastUpload)
 		b.Download += counterDelta(counters.DownloadTotal, s.lastDownload)
 	}
 
+	if oldUpload != b.Upload || oldDownload != b.Download {
+		s.stateGen++
+	}
 	// The Clash API exposes per-connection counters and the inbound tag in
 	// metadata.type, for example "vless/vless-in". Every observation goes
 	// through the shared ledger, which attributes only bytes not yet counted.

@@ -43,10 +43,11 @@ type Client struct {
 	heartbeatInterval time.Duration
 
 	// Callbacks wired by the Agent orchestrator.
-	Register     func() protocol.RegisterEvt
-	Heartbeat    func() protocol.HeartbeatEvt
-	OnCommand    func(ctx context.Context, env protocol.Envelope) protocol.CommandResultEvt
-	OnTrafficAck func(protocol.TrafficAck)
+	Register         func() protocol.RegisterEvt
+	Heartbeat        func() protocol.HeartbeatEvt
+	OnCommand        func(ctx context.Context, env protocol.Envelope) protocol.CommandResultEvt
+	OnTrafficAck     func(protocol.TrafficAck)
+	OnServerIdentity func(string)
 	// OnConnected runs after registration has been written successfully. The
 	// self-updater uses it as a local readiness signal for automatic rollback.
 	OnConnected    func()
@@ -371,6 +372,9 @@ func (c *Client) connectOnce(ctx context.Context) (time.Duration, error) {
 		if err := conn.WriteJSON(env); err != nil {
 			return time.Since(connectedAt), fmt.Errorf("write register event: %w", err)
 		}
+	}
+	if c.OnServerIdentity != nil {
+		c.OnServerIdentity(strings.Join(resp.Header.Values("X-SingBox-Panel-Server-ID"), ","))
 	}
 	c.activeSession.Store(session)
 	if c.OnConnected != nil {

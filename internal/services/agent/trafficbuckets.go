@@ -30,6 +30,7 @@ func (s *trafficSampler) bucket(now time.Time) *collectedTrafficBucket {
 }
 
 func (s *trafficSampler) addPortBucket(now time.Time, inbound string, delta [2]uint64) {
+	s.stateGen++
 	b := s.bucket(now)
 	p := b.ports[inbound]
 	p.Inbound = inbound
@@ -39,6 +40,7 @@ func (s *trafficSampler) addPortBucket(now time.Time, inbound string, delta [2]u
 }
 
 func (s *trafficSampler) addUserBucket(now time.Time, key userTrafficKey, delta [2]uint64) {
+	s.stateGen++
 	b := s.bucket(now)
 	u := b.users[key]
 	u.Inbound, u.User = key.inbound, key.user
@@ -51,6 +53,14 @@ func (s *trafficSampler) addUserBucket(now time.Time, key userTrafficKey, delta 
 // bytes in separate buckets. Successful socket writes do not drain it: only
 // the panel's post-commit receipt can do that, even after a reconnect.
 func (s *trafficSampler) accountingSnapshot() *protocol.TrafficSnapshot {
+	return s.accountingAt(time.Now())
+}
+
+func (s *trafficSampler) accountingAt(now time.Time) *protocol.TrafficSnapshot {
+	if s.path != "" {
+		return s.persist(now, true, false)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot := s.buildLiveSnapshotLocked()
@@ -121,7 +131,10 @@ func (s *trafficSampler) accountingSnapshot() *protocol.TrafficSnapshot {
 func (s *trafficSampler) acknowledgeReport(ack protocol.TrafficAck) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.report != nil && s.report.Session == ack.Session && s.report.Sequence == ack.Sequence {
+	if !s.unsynced && s.report != nil && s.report.Session == ack.Session && s.report.Sequence == ack.Sequence {
+		s.ackedSequence = ack.Sequence
+		s.stateGen++
+		s.metadataDirty = true
 		s.report = nil
 		s.retryDelay = 0
 		s.retryAt = time.Time{}
@@ -149,7 +162,6 @@ func (s *trafficSampler) shouldFreezeReport(now time.Time, interval time.Duratio
 	minute := now.UTC().Truncate(time.Minute).Unix()
 	entries := 0
 	for k, b := range s.buckets {
-
 		if !b.hasBytes() {
 			if k < minute {
 				delete(s.buckets, k)
@@ -168,7 +180,8 @@ func (s *trafficSampler) shouldFreezeReport(now time.Time, interval time.Duratio
 // an early freeze of the next minute.
 func (s *trafficSampler) scheduledSnapshot(now time.Time, interval time.Duration, reconnect bool) *protocol.TrafficSnapshot {
 	s.mu.Lock()
-	if s.report != nil {
+	retrySync := s.unsynced
+	if s.report != nil && !retrySync {
 		snap := s.buildLiveSnapshotLocked()
 		if reconnect || interval == 0 || !now.Before(s.retryAt) {
 			snap.Report = s.report
@@ -181,10 +194,10 @@ func (s *trafficSampler) scheduledSnapshot(now time.Time, interval time.Duration
 		return snap
 	}
 	s.mu.Unlock()
-	if !s.shouldFreezeReport(now, interval) {
+	if !retrySync && !s.shouldFreezeReport(now, interval) {
 		return s.liveSnapshot()
 	}
-	snap := s.accountingSnapshot()
+	snap := s.accountingAt(now)
 	s.mu.Lock()
 	if snap.Report != nil && s.report == snap.Report {
 		s.lastFreeze = now

@@ -181,6 +181,10 @@ func (s *trafficSampler) observeNodeTraffic(entry *ledgerEntry, createdAt, now t
 	if !s.nodeHaveSample || entry.guardOuter {
 		return
 	}
+	if delta == [2]uint64{} {
+		return
+	}
+	s.stateGen++
 	bucket := s.bucket(now)
 	bucket.Upload += delta[0]
 	bucket.Download += delta[1]
