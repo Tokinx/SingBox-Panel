@@ -275,30 +275,20 @@ var applicationMigrations = []schemaMigration{
 		version: 20,
 		name:    "remove legacy agent credential state",
 		up: func(tx *gorm.DB) error {
-			if tx.Dialector.Name() == "sqlite" {
-				if tx.Migrator().HasColumn("servers", "agent_token_pending") {
-					if err := tx.Exec(`DROP INDEX IF EXISTS "idx_servers_agent_token_pending"`).Error; err != nil {
-						return err
-					}
-					if err := tx.Exec(`ALTER TABLE "servers" DROP COLUMN "agent_token_pending"`).Error; err != nil {
-						return fmt.Errorf("drop servers.agent_token_pending: %w", err)
-					}
+			if tx.Migrator().HasColumn("servers", "agent_token_pending") {
+				if err := tx.Exec(`DROP INDEX IF EXISTS "idx_servers_agent_token_pending"`).Error; err != nil {
+					return err
 				}
-				if tx.Migrator().HasColumn("servers", "agent_token_revoked") {
-					if err := tx.Exec(`DROP INDEX IF EXISTS "idx_servers_agent_token_revoked"`).Error; err != nil {
-						return err
-					}
-					if err := tx.Exec(`ALTER TABLE "servers" DROP COLUMN "agent_token_revoked"`).Error; err != nil {
-						return fmt.Errorf("drop servers.agent_token_revoked: %w", err)
-					}
+				if err := tx.Exec(`ALTER TABLE "servers" DROP COLUMN "agent_token_pending"`).Error; err != nil {
+					return fmt.Errorf("drop servers.agent_token_pending: %w", err)
 				}
-			} else {
-				for _, column := range []string{"agent_token_pending", "agent_token_revoked"} {
-					if tx.Migrator().HasColumn("servers", column) {
-						if err := tx.Migrator().DropColumn("servers", column); err != nil {
-							return fmt.Errorf("drop servers.%s: %w", column, err)
-						}
-					}
+			}
+			if tx.Migrator().HasColumn("servers", "agent_token_revoked") {
+				if err := tx.Exec(`DROP INDEX IF EXISTS "idx_servers_agent_token_revoked"`).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`ALTER TABLE "servers" DROP COLUMN "agent_token_revoked"`).Error; err != nil {
+					return fmt.Errorf("drop servers.agent_token_revoked: %w", err)
 				}
 			}
 			return tx.Model(&model.SchemaMigration{}).Where("version = ?", 17).
@@ -437,67 +427,6 @@ var applicationMigrations = []schemaMigration{
 	},
 }
 
-// migrationReplaySafe records whether an interrupted attempt of each migration
-// may be retried automatically.
-//
-// SQLite never needs a retry: runSchemaMigrations writes a consistent snapshot
-// to "<db>.backups" before the first schema write, so a dirty ledger stays fatal
-// and the operator restores that snapshot.
-//
-// MySQL and Postgres are different: their DDL commits implicitly, so a failed
-// migration leaves a partially applied schema that no transaction can roll back
-// and there is no snapshot to fall back to. Refusing to start forever would
-// leave the deployment with no supported way forward, so a migration whose `up`
-// is genuinely idempotent is replayed instead.
-//
-// Every version must be listed explicitly — TestMigrationReplaySafetyIsExplicit
-// fails when a new migration records no decision — so a future migration cannot
-// silently inherit either policy.
-var migrationReplaySafe = map[uint]bool{
-	1:  true,  // AutoMigrate of every model: idempotent DDL
-	2:  true,  // AutoMigrate
-	3:  true,  // skips inbounds that already carry single-user credentials
-	4:  true,  // AutoMigrate
-	5:  true,  // AutoMigrate
-	6:  true,  // AutoMigrate
-	7:  true,  // AutoMigrate
-	8:  true,  // HasColumn guard: a retry only runs AutoMigrate
-	9:  false, // rewrites every node's audience, discarding later administrator edits
-	10: true,  // AutoMigrate
-	11: true,  // AutoMigrate
-	12: true,  // only fills source_name where it is still empty
-	13: true,  // AutoMigrate
-	14: true,  // AutoMigrate
-	15: true,  // no-op compatibility migration
-	16: true,  // recomputes the same normalized identifiers
-	17: true,  // AutoMigrate
-	18: true,  // guarded DROP TABLE plus a ledger description update
-	19: true,  // only fills empty agent tokens
-	20: true,  // HasColumn-guarded DROP COLUMN plus a ledger description update
-	21: true,  // skips inbounds that are no longer multi-user
-	22: true,  // AutoMigrate plus a rollup rebuilt from scratch
-	23: true,  // AutoMigrate
-	24: true,  // AutoMigrate
-	25: true,  // AutoMigrate plus insert-only legacy traffic identity bindings
-	26: true,  // AutoMigrate of report receipts
-	27: true,  // AutoMigrate of subscription history index
-	28: true,  // AutoMigrate plus insert-only inbound traffic tag bindings
-	29: false, // backfill could overwrite a later change to an individual node switch
-	30: true,  // AutoMigrate of durable credential synchronization revisions
-	31: true,  // AutoMigrate of external subscription sync status
-	32: true,  // DML transaction; each adopted outbound is removed atomically
-	33: true,  // DML transaction; only adopts legacy server-scoped rows
-	34: true,  // AutoMigrate of port forwarding and forward traffic tables
-	35: true,  // AutoMigrate adds user forward_ids column
-	36: true,  // AutoMigrate adds server public_ipv6 column
-	37: true,  // AutoMigrate adds server ipv6_mode and address_v6 columns
-	38: true,  // AutoMigrate adds user inbound_ipv6_ids column
-	39: true,  // no-op compatibility migration
-	40: true,  // AutoMigrate adds clash_templates table and user clash_config column
-	41: false, // DML migration creates profile rows from legacy v40 settings/templates
-	42: true,  // AutoMigrate adds user passkeys column
-}
-
 func migratePortForwards(db *gorm.DB) error {
 	return db.AutoMigrate(
 		&model.PortForward{},
@@ -510,25 +439,15 @@ func migratePortForwards(db *gorm.DB) error {
 // runSchemaMigrations applies every pending migration in order. If any
 // migration fails the transaction is rolled back and InitDB returns the error,
 // so the panel never starts on a partially-upgraded schema.
-//
-// On a database that commits DDL implicitly a known idempotent migration is
-// retried instead of failing forever; see migrationReplaySafe.
 func runSchemaMigrations(db *gorm.DB, cfg config.DatabaseConfig) error {
 	migrations, err := validateMigrations(applicationMigrations)
 	if err != nil {
 		return err
 	}
 
-	fileDatabase := strings.EqualFold(cfg.Driver, "sqlite") || cfg.Driver == ""
-	applied, hasVersionTable, replay, err := validateSchemaMigrationHistory(db, migrations, !fileDatabase)
+	applied, hasVersionTable, err := validateSchemaMigrationHistory(db, migrations)
 	if err != nil {
 		return err
-	}
-	if replay != nil {
-		log.Printf("retrying interrupted schema migration %d (%s): %s commits DDL implicitly and this migration is idempotent", replay.version, replay.name, cfg.Driver)
-		if err := db.Where("version = ?", replay.version).Delete(&model.SchemaMigration{}).Error; err != nil {
-			return fmt.Errorf("clear interrupted schema migration %d: %w", replay.version, err)
-		}
 	}
 
 	pending := make([]schemaMigration, 0, len(migrations))
@@ -543,7 +462,7 @@ func runSchemaMigrations(db *gorm.DB, cfg config.DatabaseConfig) error {
 
 	// Unless the operator explicitly opts out, take a consistent SQLite snapshot
 	// before the first schema write and abort if that promised backup fails.
-	if fileDatabase && !cfg.SkipMigrationBackup {
+	if !cfg.SkipMigrationBackup {
 		backup, err := backupSQLiteBeforeMigration(db, cfg.DSN, pending[len(pending)-1].version)
 		if err != nil {
 			return fmt.Errorf("backup sqlite before migration: %w", err)
@@ -551,7 +470,7 @@ func runSchemaMigrations(db *gorm.DB, cfg config.DatabaseConfig) error {
 		if backup != "" {
 			log.Printf("database backup created: %s", backup)
 		}
-	} else if fileDatabase {
+	} else {
 		log.Printf("SQLite migration backup skipped by explicit configuration")
 	}
 
@@ -587,27 +506,22 @@ func runSchemaMigrations(db *gorm.DB, cfg config.DatabaseConfig) error {
 // without applying anything. Keeping this check separate lets the restore path
 // reject a dirty, future, or internally inconsistent database before it can
 // replace the live SQLite file.
-//
-// allowReplay returns an interrupted (dirty) migration so the caller can retry
-// it. Callers that must never mutate an unverified database — the restore
-// preflight — pass false.
-func validateSchemaMigrationHistory(db *gorm.DB, migrations []schemaMigration, allowReplay bool) (map[uint]bool, bool, *schemaMigration, error) {
+func validateSchemaMigrationHistory(db *gorm.DB, migrations []schemaMigration) (map[uint]bool, bool, error) {
 	hasVersionTable := db.Migrator().HasTable(&model.SchemaMigration{})
 	applied := map[uint]bool{}
 	var interrupted *model.SchemaMigration
 	if hasVersionTable {
 		var rows []model.SchemaMigration
 		if err := db.Order("version").Find(&rows).Error; err != nil {
-			return nil, true, nil, fmt.Errorf("read schema version: %w", err)
+			return nil, true, fmt.Errorf("read schema version: %w", err)
 		}
 		for _, row := range rows {
 			if row.Dirty {
 				if interrupted != nil {
-					return nil, true, nil, fmt.Errorf("database schema has interrupted migrations %d and %d; restore the pre-migration backup before starting", interrupted.Version, row.Version)
+					return nil, true, fmt.Errorf("database schema has interrupted migrations %d and %d; restore the pre-migration backup before starting", interrupted.Version, row.Version)
 				}
 				candidate := row
 				interrupted = &candidate
-				// A retry re-runs this version, so it must not count as applied.
 				continue
 			}
 			applied[row.Version] = true
@@ -620,25 +534,21 @@ func validateSchemaMigrationHistory(db *gorm.DB, migrations []schemaMigration, a
 	}
 	for version := range applied {
 		if _, ok := known[version]; !ok {
-			return nil, hasVersionTable, nil, fmt.Errorf("database schema version %d is newer than or unknown to this panel binary", version)
+			return nil, hasVersionTable, fmt.Errorf("database schema version %d is newer than or unknown to this panel binary", version)
 		}
 	}
 
-	var replay *schemaMigration
 	if interrupted != nil {
 		migration, ok := known[interrupted.Version]
 		if !ok {
-			return nil, hasVersionTable, nil, fmt.Errorf("interrupted schema migration %d (%s) is newer than or unknown to this panel binary", interrupted.Version, interrupted.Name)
+			return nil, hasVersionTable, fmt.Errorf("interrupted schema migration %d (%s) is newer than or unknown to this panel binary", interrupted.Version, interrupted.Name)
 		}
 		for version := range applied {
 			if version > migration.version {
-				return nil, hasVersionTable, nil, fmt.Errorf("interrupted schema migration %d (%s) is followed by applied migration %d; the schema history is inconsistent", migration.version, migration.name, version)
+				return nil, hasVersionTable, fmt.Errorf("interrupted schema migration %d (%s) is followed by applied migration %d; the schema history is inconsistent", migration.version, migration.name, version)
 			}
 		}
-		if !allowReplay || !migrationReplaySafe[migration.version] {
-			return nil, hasVersionTable, nil, fmt.Errorf("database schema migration %d (%s) is marked dirty; restore the pre-migration backup before starting", migration.version, migration.name)
-		}
-		replay = &migration
+		return nil, hasVersionTable, fmt.Errorf("database schema migration %d (%s) is marked dirty; restore the pre-migration backup before starting", migration.version, migration.name)
 	}
 
 	missingEarlier := false
@@ -648,10 +558,10 @@ func validateSchemaMigrationHistory(db *gorm.DB, migrations []schemaMigration, a
 			continue
 		}
 		if missingEarlier {
-			return nil, hasVersionTable, nil, fmt.Errorf("database schema history is not an ordered prefix: version %d is applied after a missing migration", migration.version)
+			return nil, hasVersionTable, fmt.Errorf("database schema history is not an ordered prefix: version %d is applied after a missing migration", migration.version)
 		}
 	}
-	return applied, hasVersionTable, replay, nil
+	return applied, hasVersionTable, nil
 }
 
 func validateMigrations(source []schemaMigration) ([]schemaMigration, error) {

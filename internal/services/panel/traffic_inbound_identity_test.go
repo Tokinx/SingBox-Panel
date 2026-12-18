@@ -284,7 +284,7 @@ func TestInboundTrafficUnmodeledRawTagsCannotReuseHistory(t *testing.T) {
 	}
 }
 
-func TestInboundTrafficIdentityMigrationIsReplaySafeAndServerScoped(t *testing.T) {
+func TestInboundTrafficIdentityMigrationIsIdempotentAndServerScoped(t *testing.T) {
 	f := newUserTrafficFixture(t, model.ConfigModeManaged)
 	var migration schemaMigration
 	for _, candidate := range applicationMigrations {
@@ -293,7 +293,7 @@ func TestInboundTrafficIdentityMigrationIsReplaySafeAndServerScoped(t *testing.T
 			break
 		}
 	}
-	if migration.up == nil || !migrationReplaySafe[migration.version] {
+	if migration.up == nil {
 		t.Fatal("inbound identity migration is missing from the schema ledger")
 	}
 	otherServer := model.Server{Name: "other", AgentToken: "other-agent"}

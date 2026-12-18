@@ -37,7 +37,7 @@ func CheckDatabaseCompatibility(driver, dsn string) error {
 
 	// Reuse the exact ledger validation used at startup so a probe can never
 	// disagree with the real boot path.
-	_, _, _, err = validateSchemaMigrationHistory(db, applicationMigrations, false)
+	_, _, err = validateSchemaMigrationHistory(db, applicationMigrations)
 	return err
 }
 
