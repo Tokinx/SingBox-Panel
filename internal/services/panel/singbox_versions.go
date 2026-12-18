@@ -52,11 +52,9 @@ func invalidateSingboxReleaseCache() {
 func (c *singboxReleaseCache) read(force bool) SingboxLatestReleases {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if force {
+	if force && c.backoff == 0 {
 		c.generation++
-		if c.backoff == 0 {
-			c.next = time.Time{}
-		}
+		c.next = time.Time{}
 	}
 	if !c.refreshing && !time.Now().Before(c.next) {
 		c.refreshing = true
@@ -66,27 +64,39 @@ func (c *singboxReleaseCache) read(force bool) SingboxLatestReleases {
 }
 
 func (c *singboxReleaseCache) refresh(generation uint64) {
+	// A transport panic must release the worker just like a failed request.
+	defer func() {
+		if recover() != nil {
+			c.finishRefresh(generation, SingboxLatestReleases{})
+		}
+	}()
 	for {
-		result := c.fetch()
-		c.mu.Lock()
-		if generation != c.generation {
-			// Keep ownership of the single worker and coalesce all invalidations.
-			generation = c.generation
-			c.mu.Unlock()
-			continue
+		next, retry := c.finishRefresh(generation, c.fetch())
+		if !retry {
+			return
 		}
-		if result == (SingboxLatestReleases{}) {
-			c.backoff = min(15*time.Minute, max(time.Minute, 2*c.backoff))
-			c.next = time.Now().Add(c.backoff)
-		} else {
-			c.latest = result
-			c.backoff = 0
-			c.next = time.Now().Add(singboxReleaseCacheTTL)
-		}
-		c.refreshing = false
-		c.mu.Unlock()
-		return
+		generation = next
 	}
+}
+
+// Decide whether to keep the worker and publish its result under the same lock.
+func (c *singboxReleaseCache) finishRefresh(generation uint64, result SingboxLatestReleases) (uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case result == (SingboxLatestReleases{}):
+		// Even a superseded request must respect upstream failure backoff.
+		c.backoff = min(15*time.Minute, max(time.Minute, 2*c.backoff))
+		c.next = time.Now().Add(c.backoff)
+	case generation != c.generation:
+		return c.generation, true
+	default:
+		c.latest = result
+		c.backoff = 0
+		c.next = time.Now().Add(singboxReleaseCacheTTL)
+	}
+	c.refreshing = false
+	return 0, false
 }
 
 var singboxTag = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-(alpha|beta|rc)\.(0|[1-9][0-9]{0,8}))?$`)
@@ -118,7 +128,7 @@ func (c *singboxReleaseCache) fetch() SingboxLatestReleases {
 	for _, rel := range releases {
 		tag := strings.TrimPrefix(rel.TagName, "v")
 		if !singboxTag.MatchString(tag) || rel.Prerelease != strings.Contains(tag, "-") {
-			return empty
+			continue
 		}
 		if rel.Prerelease {
 			if result.Beta == "" {

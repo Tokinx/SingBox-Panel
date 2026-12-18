@@ -164,6 +164,7 @@ func TestSingboxReleaseBackoff(t *testing.T) {
 		{200, `[{"tag_name":"v9.0.bad"}]`},
 		{200, `[{"tag_name":"v9.0.0-alpha.1"}]`},
 		{200, `[{"tag_name":"v99999999999999999999999.0.0"}]`},
+		{200, valid + strings.Repeat(" ", (4<<20)+1-len(valid))},
 		{200, valid},
 	}
 	var calls atomic.Int32
@@ -217,6 +218,77 @@ func TestSingboxReleaseBackoff(t *testing.T) {
 		if got := int(calls.Load()); got != i+1 {
 			t.Fatalf("window %d: %d requests", i, got)
 		}
+	}
+}
+
+func TestSingboxReleaseMixedTags(t *testing.T) {
+	cache := mockReleases(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"tag_name":"nightly"},
+			{"tag_name":"v9.0.0-alpha.1"},
+			{"tag_name":"v1.14.2"},
+			{"tag_name":"v9.0.0","prerelease":true},
+			{"tag_name":"v1.15.0-beta.2","prerelease":true}
+		]`))
+	})
+	want := SingboxLatestReleases{Stable: "1.14.2", Beta: "1.15.0-beta.2"}
+	if got := cache.fetch(); got != want {
+		t.Fatalf("mixed releases = %+v, want %+v", got, want)
+	}
+}
+
+type releaseTransport func(*http.Request) (*http.Response, error)
+
+func (f releaseTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSingboxReleaseInvalidatedFailure(t *testing.T) {
+	for _, failure := range []string{"503", "panic"} {
+		t.Run(failure, func(t *testing.T) {
+			cache := mockReleases(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`[{"tag_name":"v1.14.2"}]`))
+			})
+			transport := cache.client.Transport
+			started, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			var calls atomic.Int32
+			cache.client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+				if calls.Add(1) != 1 {
+					return transport.RoundTrip(req)
+				}
+				close(started)
+				<-release
+				if failure == "panic" {
+					panic("mock transport panic")
+				}
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			})
+			cache.latest.Stable = "1.14.1"
+			getLatestSingboxReleases()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("refresh did not start")
+			}
+			invalidateSingboxReleaseCache()
+			unblock()
+			waitForRefresh(t, cache)
+			if calls.Load() != 1 || cache.backoff != time.Minute || cache.latest.Stable != "1.14.1" || cache.generation != 1 {
+				t.Fatalf("after failure: calls=%d delay=%v latest=%+v generation=%d", calls.Load(), cache.backoff, cache.latest, cache.generation)
+			}
+			next := cache.next
+			invalidateSingboxReleaseCache()
+			waitForRefresh(t, cache)
+			if calls.Load() != 1 || cache.generation != 1 || cache.next != next {
+				t.Fatal("invalidation bypassed backoff or changed generation")
+			}
+			cache.next = time.Time{}
+			getLatestSingboxReleases()
+			waitForRefresh(t, cache)
+			if calls.Load() != 2 || cache.latest.Stable != "1.14.2" || cache.backoff != 0 {
+				t.Fatalf("recovery: calls=%d latest=%+v delay=%v", calls.Load(), cache.latest, cache.backoff)
+			}
+		})
 	}
 }
 
