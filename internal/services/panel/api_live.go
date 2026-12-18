@@ -139,10 +139,10 @@ func (a *App) handleTrafficSSE(c *gin.Context) {
 	logUsers := logUserResolver{db: a.db, serverID: serverID}
 
 	// Send initial backlog so the chart isn't empty on connect.
+	if !a.auth.sessionActive(ctx, claims) {
+		return
+	}
 	for _, evt := range backlog {
-		if !a.auth.sessionActive(ctx, claims) {
-			return
-		}
 		if _, err := io.WriteString(c.Writer, logUsers.event(ctx, evt).SSE()); err != nil {
 			return
 		}

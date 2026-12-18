@@ -217,6 +217,15 @@ func (a *App) latestAgentVersion() string {
 }
 
 func (a *App) listServers(c *gin.Context) {
+	if c.Query("view") == "summary" {
+		out, err := a.serversSummary(c.Request.Context())
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(200, out)
+		return
+	}
 	var servers []model.Server
 	// Inbounds and Forwards are preloaded so the admin UI can offer per-protocol and forwarded node access.
 	if err := a.db.Preload("Inbounds").Preload("Forwards", func(db *gorm.DB) *gorm.DB {
@@ -323,7 +332,15 @@ func (a *App) getServer(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "server not found"})
 		return
 	}
-	_ = hydratePortForwards(a.db, srv.Forwards)
+	if err := hydratePortForwards(a.db, srv.Forwards); err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	var count int64
+	if err := a.db.Model(&model.RouteRule{}).Where("server_id = ?", id).Count(&count).Error; err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
 	srv.Online = a.hub.IsOnline(srv.ID)
 	if srv.SingboxInstalled && srv.SingboxVersion != "" {
 		releases := getLatestSingboxReleases()
@@ -332,6 +349,7 @@ func (a *App) getServer(c *gin.Context) {
 		srv.SingboxLatestVersion = latest
 	}
 	c.JSON(http.StatusOK, gin.H{
+		"rules_count":     count,
 		"server":          srv,
 		"install_command": a.newAgentInstallCommand(srv.ID),
 		"public_url":      a.baseURL(),

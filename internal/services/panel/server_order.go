@@ -19,15 +19,15 @@ type serverOrderReq struct {
 
 // applyServerOrder sorts servers using the administrator's saved order. IDs
 // absent from the saved list (new nodes) are appended in their query order.
-func applyServerOrder(db *gorm.DB, servers []model.Server) {
+func applyServerOrder(db *gorm.DB, servers []model.Server) error {
 	var setting model.Setting
 	result := db.Where("key = ?", serverOrderSettingKey).Limit(1).Find(&setting)
 	if result.Error != nil || result.RowsAffected == 0 {
-		return
+		return result.Error
 	}
 	var ids []uint
 	if json.Unmarshal([]byte(setting.Value), &ids) != nil {
-		return
+		return result.Error
 	}
 	positions := make(map[uint]int, len(ids))
 	for i, id := range ids {
@@ -45,6 +45,7 @@ func applyServerOrder(db *gorm.DB, servers []model.Server) {
 		}
 		return pi < pj
 	})
+	return nil
 }
 
 // updateServerOrder persists one complete permutation of the current nodes.
