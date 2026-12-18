@@ -27,6 +27,7 @@ import { updateFailureMessage, updateRestartCompleted } from '../../../maintenan
 import { PageHeader, Pills, Status } from '../../../ui/Page'
 import { RequestState } from '../../../components/RequestState'
 import type { PanelRelease } from '../../../api'
+import LoginSecurity from './LoginSecurity'
 import '../../../styles/settings-user.css'
 
 // Orders vMAJOR.MINOR.PATCH tags; unparsable tags compare equal.
@@ -38,11 +39,12 @@ function compareVersions(a: string, b: string): number {
   return 0
 }
 
-type SettingsView = 'version' | 'backup' | 'restore'
+type SettingsView = 'version' | 'backup' | 'restore' | 'security'
 const VIEWS = [
   { key: 'version', label: '版本' },
   { key: 'backup', label: '备份' },
   { key: 'restore', label: '恢复' },
+  { key: 'security', label: '登录安全' },
 ]
 
 export default function Settings() {
@@ -636,7 +638,7 @@ export default function Settings() {
       <PageHeader title="设置" />
       <Pills label="设置分类" items={VIEWS} active={view} onChange={(key) => setView(key as SettingsView)} />
       <div className="settings-view">
-        {view === 'version' ? versionView : view === 'backup' ? (
+        {view === 'security' ? <LoginSecurity /> : view === 'version' ? versionView : view === 'backup' ? (
           <RequestState loading={cloudLoading && !cloud} hasData={!!cloud}>{backupView}</RequestState>
         ) : restoreView}
       </div>

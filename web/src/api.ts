@@ -76,6 +76,8 @@ export interface ConfigApplyResult {
 // ---- auth ----
 export const login = (username: string, password: string) =>
   http.post<{ token: string; user: User }>('/api/auth/login', { username, password }).then((r) => r.data)
+export const changePassword = (old_password: string, new_password: string) =>
+  http.post<{ token: string }>('/api/user/change-password', { old_password, new_password }).then(r => r.data)
 export const logoutSession = () =>
   http.post<{ ok: boolean }>('/api/auth/logout', undefined, { timeout: 5000 }).then((r) => r.data)
 
@@ -332,7 +334,6 @@ export const getNodeFormats = (serverId: number, signal?: AbortSignal, userId?: 
 // ---- admin: users ----
 interface UserBody {
   email?: string
-  password?: string
   server_ids?: number[]
   inbound_ids?: number[]
   inbound_ipv6_ids?: number[]

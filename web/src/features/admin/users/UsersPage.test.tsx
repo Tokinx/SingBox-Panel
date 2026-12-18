@@ -490,16 +490,14 @@ describe('editing a selected user subscription', () => {
     expect(updateUserAccess).not.toHaveBeenCalled()
   })
 
-  it('shows the password field only when editing an admin account', async () => {
+  it('keeps password changes out of admin edits', async () => {
     vi.mocked(updateUser).mockImplementationOnce(async (id, body) => ({ ...admin, email: body.email ?? admin.email, id }))
     mount('/admin/users/1')
     fireEvent.click(await screen.findByRole('button', { name: '编辑用户' }))
     const dialog = await screen.findByRole('dialog', { name: '编辑用户' })
-    const pwInput = dialog.querySelector('input[type="password"]') as HTMLInputElement
-    expect(pwInput).not.toBeNull()
-    fireEvent.change(pwInput, { target: { value: 'new-admin-pass' } })
+    expect(dialog.querySelector('input[type="password"]')).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: '确定' }))
-    await waitFor(() => expect(updateUser).toHaveBeenCalledWith(1, { email: 'admin', password: 'new-admin-pass' }))
+    await waitFor(() => expect(updateUser).toHaveBeenCalledWith(1, { email: 'admin' }))
   })
 
   it('assigns inbound-targeting forwarded nodes under the relay server and displays relay servers in the user table', async () => {

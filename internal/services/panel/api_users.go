@@ -1046,18 +1046,8 @@ func (a *App) updateUser(c *gin.Context) {
 		columns = append(columns, "Email", "EmailNormalized")
 	}
 	if u.Role == model.RoleAdmin && req.Password != "" {
-		if err := validateNewPassword(req.Password); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		h, err := hashPassword(req.Password)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "hash error"})
-			return
-		}
-		u.Password = h
-		revokeSessions = true
-		columns = append(columns, "Password")
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请在登录安全中修改密码"})
+		return
 	}
 	accessChanged := false
 	forwardChanged := false

@@ -75,7 +75,7 @@ func TestCreateAndUpdateSubscriberWithoutPassword(t *testing.T) {
 	}
 }
 
-func TestUpdateAdminUserValidatesAndUpdatesPassword(t *testing.T) {
+func TestUpdateAdminUserRejectsPasswordChanges(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := testDB(t)
 	oldHash, err := hashPassword("old-admin-pass")
@@ -97,18 +97,18 @@ func TestUpdateAdminUserValidatesAndUpdatesPassword(t *testing.T) {
 		t.Fatalf("overlong admin password status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Valid password updates admin hash and bumps token_version.
+	// User editing cannot bypass current-password verification.
 	rec = serveJSONRequest(t, router, http.MethodPut, fmt.Sprintf("/api/admin/users/%d", admin.ID),
 		`{"password":"new-admin-pass"}`)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("update admin password status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var updated model.User
 	if err := db.First(&updated, admin.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !checkPassword(updated.Password, "new-admin-pass") || updated.TokenVersion != admin.TokenVersion+1 {
-		t.Fatalf("admin password not updated properly: ver=%d->%d", admin.TokenVersion, updated.TokenVersion)
+	if updated.Password != oldHash || updated.TokenVersion != admin.TokenVersion {
+		t.Fatalf("admin password changed unexpectedly: ver=%d->%d", admin.TokenVersion, updated.TokenVersion)
 	}
 
 	// Empty password leaves admin password unchanged.
@@ -122,7 +122,7 @@ func TestUpdateAdminUserValidatesAndUpdatesPassword(t *testing.T) {
 	if err := db.First(&updated, admin.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if updated.Email != "admin-2" || !checkPassword(updated.Password, "new-admin-pass") {
+	if updated.Email != "admin-2" || updated.Password != oldHash {
 		t.Fatalf("admin email/password mismatch: email=%q", updated.Email)
 	}
 }
