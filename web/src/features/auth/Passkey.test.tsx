@@ -5,6 +5,8 @@ import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { login, loginMode, passkeySettings, passkeyStep } from '../../api'
 import LoginSecurity from '../admin/settings/LoginSecurity'
 import Login from './Login'
+import { useAuth } from '../../store'
+import type { User } from '../../types'
 
 vi.mock('@simplewebauthn/browser', () => ({ startAuthentication: vi.fn(), startRegistration: vi.fn() }))
 vi.mock('../../api', () => ({
@@ -36,32 +38,41 @@ it('only shows passkey login when enabled', async () => {
   expect(document.querySelector('input')).toBeNull()
 })
 
-it('requires separate clicks for each authenticator prompt', async () => {
+const key = { id: '1', name: 'existing', created: '2026-01-01', last_used: null }
+
+function security(keys: typeof key[]) {
   vi.stubGlobal('isSecureContext', true)
   vi.stubGlobal('PublicKeyCredential', class {})
-  vi.mocked(passkeySettings).mockResolvedValue({
-    origin: location.origin, keys: [{ id: '1', name: 'existing', created: '2026-01-01', last_used: null }],
-  })
-  for (const step of ['verify', 'register', 'confirm']) {
-    vi.mocked(passkeyStep).mockResolvedValueOnce({ step, ticket: step, options: { publicKey: {} } })
-  }
+  vi.mocked(passkeySettings).mockResolvedValue({ origin: location.origin, keys })
   render(<LoginSecurity />)
-  fireEvent.click(await screen.findByText('添加通行密钥'))
-  expect(screen.queryByText('修改密码')).toBeNull()
+}
+
+it.each([false, true])('adds a key in one prompt (existing key: %s)', async active => {
+  useAuth.getState().setAuth('original', { id: 1, role: 'admin' } as User)
+  security(active ? [key] : [])
+  vi.mocked(passkeyStep)
+    .mockResolvedValueOnce({ step: 'register', ticket: 'create', options: { publicKey: {} } })
+    .mockResolvedValueOnce({ ok: true, token: 'renewed' })
+  fireEvent.click(await screen.findByText(active ? '添加通行密钥' : '启用 Passkey'))
   const modal = within(await screen.findByRole('dialog'))
-  fireEvent.click(modal.getByText('继续'))
-  await waitFor(() => expect(modal.getByRole('button', { name: '继续' }).hasAttribute('disabled')).toBe(false))
-  expect(passkeyStep).not.toHaveBeenCalled()
+  expect(modal.queryByLabelText('当前密码')).toBeNull()
   fireEvent.change(modal.getByRole('textbox'), { target: { value: 'backup' } })
-  fireEvent.click(modal.getByText('继续'))
-  const verify = await modal.findByText('验证已有密钥')
-  expect(startAuthentication).not.toHaveBeenCalled()
-  fireEvent.click(verify)
-  const create = await modal.findByText('创建新密钥')
-  expect(startAuthentication).toHaveBeenCalledTimes(1)
-  expect(startRegistration).not.toHaveBeenCalled()
-  fireEvent.click(create)
-  await modal.findByText('验证新密钥')
+  fireEvent.click(modal.getByText('添加'))
+  await waitFor(() => expect(useAuth.getState().token).toBe('renewed'))
+  expect(passkeyStep).toHaveBeenCalledTimes(2)
+  expect(passkeyStep).toHaveBeenNthCalledWith(1, false, { action: 'add', name: 'backup' })
   expect(startRegistration).toHaveBeenCalledTimes(1)
-  expect(startAuthentication).toHaveBeenCalledTimes(1)
+  expect(startAuthentication).not.toHaveBeenCalled()
+  useAuth.getState().logout()
+})
+
+it('warns about removing all passkeys before restoring password login', async () => {
+  security([key])
+  fireEvent.click(await screen.findByText('恢复密码登录'))
+  const modal = within(await screen.findByRole('dialog'))
+  expect(modal.getByText(/移除已添加的全部通行密钥/)).toBeTruthy()
+  expect(screen.queryByText(/建议绑定两把/)).toBeNull()
+  expect(screen.queryByText('修改密码')).toBeNull()
+  fireEvent.click(modal.getByText('取消'))
+  expect(passkeyStep).not.toHaveBeenCalled()
 })

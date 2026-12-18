@@ -53,9 +53,8 @@ func TestPasskeyLifecycle(t *testing.T) {
 	}
 	const manage = "/api/user/passkeys"
 	const login = "/api/auth/passkey"
-	add := map[string]string{"action": "add", "name": "key", "password": "wrong"}
-	keyPost(t, a, manage, token, add, 400)
-	add["password"] = "original"
+	add := map[string]string{"action": "add", "name": "key"}
+	keyPost(t, a, manage, "", add, 401)
 	begin := keyPost(t, a, manage, token, add, 200)
 	if begin["step"] != "register" {
 		t.Fatal(begin)
@@ -106,6 +105,9 @@ func TestPasskeyLifecycle(t *testing.T) {
 	result := keyPost(t, a, login, "", signed, 200)
 	keyPost(t, a, login, "", signed, 400)
 	token = result["token"].(string)
+	if next := keyPost(t, a, manage, token, add, 200); next["step"] != "register" {
+		t.Fatal("additional keys should start directly at registration")
+	}
 	keyPost(t, a, "/api/user/change-password", token, map[string]string{"old_password": "original", "new_password": "replacement"}, 403)
 	keyPost(t, a, manage, token, map[string]string{"action": "remove", "target": "key"}, 400)
 	disable := sign(token, "disable", a.cfg.BaseURL, 5)

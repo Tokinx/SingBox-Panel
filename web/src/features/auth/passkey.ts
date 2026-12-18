@@ -5,9 +5,9 @@ import {
 import { passkeyStep } from '../../api'
 import type { User } from '../../types'
 
-export type Challenge = { ticket: string } & (
+type Challenge = { ticket: string } & (
   | { step: 'register'; options: { publicKey: PublicKeyCredentialCreationOptionsJSON } }
-  | { step: 'verify' | 'confirm'; options: { publicKey: PublicKeyCredentialRequestOptionsJSON } }
+  | { step: 'verify'; options: { publicKey: PublicKeyCredentialRequestOptionsJSON } }
 )
 type Login = { token: string; user: User }
 export type KeyAction = 'add' | 'remove' | 'disable'
@@ -30,10 +30,7 @@ export async function loginWithKey() {
   return passkeyStep<Login>(true, await respond(challenge))
 }
 
-export const beginManagement = (action: KeyAction, fields: object) =>
-  passkeyStep<Challenge>(false, { action, ...fields })
-
-// One browser prompt per user gesture. Never auto-start the next challenge.
-export async function advanceManagement(challenge: Challenge) {
-  return passkeyStep<Challenge | { ok: true }>(false, await respond(challenge))
+export async function manageKey(action: KeyAction, fields: object) {
+  const challenge = await passkeyStep<Challenge>(false, { action, ...fields })
+  return passkeyStep<{ ok: true; token?: string }>(false, await respond(challenge))
 }

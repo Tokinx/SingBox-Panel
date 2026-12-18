@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -118,11 +117,10 @@ func (a *App) listPasskeys(c *gin.Context) {
 // Only the opaque ticket leaves the server. Consume it before verifying the
 // response so simultaneous requests cannot replay a challenge or change intent.
 type keyFlow struct {
-	uid, version                       uint
-	action, step, name, target, handle string
-	pending                            *wa.Credential
-	session                            wa.SessionData
-	expires                            time.Time
+	uid, version                 uint
+	action, name, target, handle string
+	session                      wa.SessionData
+	expires                      time.Time
 }
 
 type flowStore struct {
@@ -164,7 +162,6 @@ func (s *flowStore) take(id string) (keyFlow, bool) {
 
 type keyRequest struct {
 	Action   string          `json:"action"`
-	Password string          `json:"password"`
 	Name     string          `json:"name"`
 	Target   string          `json:"target"`
 	Ticket   string          `json:"ticket"`
@@ -237,7 +234,7 @@ func (a *App) passkeyRequest(c *gin.Context) {
 }
 
 func (a *App) beginKey(c *gin.Context, rp *wa.WebAuthn, u model.User, o keyOwner, r keyRequest) {
-	f := keyFlow{uid: u.ID, version: u.TokenVersion, action: r.Action, step: "verify", target: r.Target, name: strings.TrimSpace(r.Name), handle: o.Handle}
+	f := keyFlow{uid: u.ID, version: u.TokenVersion, action: r.Action, target: r.Target, name: strings.TrimSpace(r.Name), handle: o.Handle}
 	switch r.Action {
 	case "add":
 		if len(o.Keys) >= 10 || f.name == "" || len([]rune(f.name)) > 64 {
@@ -245,24 +242,6 @@ func (a *App) beginKey(c *gin.Context, rp *wa.WebAuthn, u model.User, o keyOwner
 			return
 		}
 		if len(o.Keys) == 0 {
-			guard := "chpw:" + strconv.FormatUint(uint64(u.ID), 10)
-			if a.login != nil {
-				if wait := a.login.retryAfter(guard); wait > 0 {
-					tooMany(c, wait)
-					return
-				}
-			}
-			if validateNewPassword(r.Password) != nil || !checkPassword(u.Password, r.Password) {
-				if a.login != nil {
-					a.login.fail(guard)
-				}
-				c.JSON(400, gin.H{"error": "当前密码不正确"})
-				return
-			}
-			if a.login != nil {
-				a.login.succeed(guard)
-			}
-			f.step = "register"
 			f.handle = randHex(32)
 			o.Handle = f.handle
 		}
@@ -296,16 +275,15 @@ func (a *App) challenge(c *gin.Context, rp *wa.WebAuthn, o keyOwner, f keyFlow) 
 	var options any
 	var session *wa.SessionData
 	var err error
-	switch f.step {
-	case "register":
+	step := "verify"
+	switch f.action {
+	case "add":
+		step = "register"
 		options, session, err = rp.BeginRegistration(o, wa.WithExclusions(wa.Credentials(o.WebAuthnCredentials()).CredentialDescriptors()), wa.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired))
+	case "login":
+		options, session, err = rp.BeginDiscoverableLogin(wa.WithUserVerification(protocol.VerificationRequired))
 	default:
-		// Confirm through the same discoverable flow used on the login page.
-		if f.action == "login" || f.step == "confirm" {
-			options, session, err = rp.BeginDiscoverableLogin(wa.WithUserVerification(protocol.VerificationRequired))
-		} else {
-			options, session, err = rp.BeginLogin(o, wa.WithUserVerification(protocol.VerificationRequired))
-		}
+		options, session, err = rp.BeginLogin(o, wa.WithUserVerification(protocol.VerificationRequired))
 	}
 	if err != nil {
 		rejectKey(c)
@@ -317,11 +295,14 @@ func (a *App) challenge(c *gin.Context, rp *wa.WebAuthn, o keyOwner, f keyFlow) 
 		c.JSON(429, gin.H{"error": "验证请求过多，请稍后再试"})
 		return
 	}
-	c.JSON(200, gin.H{"ticket": id, "step": f.step, "options": options})
+	c.JSON(200, gin.H{"ticket": id, "step": step, "options": options})
 }
 
 func (a *App) completeKey(c *gin.Context, rp *wa.WebAuthn, u model.User, o keyOwner, f keyFlow) {
-	if f.step == "register" {
+	now := time.Now().UTC()
+	if f.action == "add" {
+		// The administrator session authorizes enrollment. Verify the creation
+		// response once, without a separate assertion before or after it.
 		cred, err := rp.FinishRegistration(o, f.session, c.Request)
 		if err != nil || !cred.Flags.UserVerified {
 			rejectKey(c)
@@ -333,35 +314,24 @@ func (a *App) completeKey(c *gin.Context, rp *wa.WebAuthn, u model.User, o keyOw
 				return
 			}
 		}
-		f.pending = cred
-		f.step = "confirm"
-		a.challenge(c, rp, o, f)
-		return
-	}
-	var cred *wa.Credential
-	var err error
-	verifier := o
-	if f.step == "confirm" {
-		verifier.Keys = []storedKey{{Credential: *f.pending}}
-	}
-	if f.action == "login" || f.step == "confirm" {
-		cred, err = rp.FinishDiscoverableLogin(func(_, handle []byte) (wa.User, error) {
-			if !bytes.Equal(handle, o.WebAuthnID()) {
-				return nil, errors.New("unknown handle")
-			}
-			return verifier, nil
-		}, f.session, c.Request)
+		o.Keys = append(o.Keys, storedKey{keyInfo: keyInfo{ID: randHex(16), Name: f.name, Created: now}, Credential: *cred})
 	} else {
-		cred, err = rp.FinishLogin(verifier, f.session, c.Request)
-	}
-	if err != nil || !cred.Flags.UserVerified || cred.Authenticator.CloneWarning {
-		rejectKey(c)
-		return
-	}
-	now := time.Now().UTC()
-	if f.step == "confirm" {
-		o.Keys = append(o.Keys, storedKey{keyInfo: keyInfo{ID: randHex(16), Name: f.name, Created: now, LastUsed: &now}, Credential: *cred})
-	} else {
+		var cred *wa.Credential
+		var err error
+		if f.action == "login" {
+			cred, err = rp.FinishDiscoverableLogin(func(_, handle []byte) (wa.User, error) {
+				if !bytes.Equal(handle, o.WebAuthnID()) {
+					return nil, errors.New("unknown handle")
+				}
+				return o, nil
+			}, f.session, c.Request)
+		} else {
+			cred, err = rp.FinishLogin(o, f.session, c.Request)
+		}
+		if err != nil || !cred.Flags.UserVerified || cred.Authenticator.CloneWarning {
+			rejectKey(c)
+			return
+		}
 		for i, k := range o.Keys {
 			if bytes.Equal(k.Credential.ID, cred.ID) {
 				o.Keys[i].Credential = *cred
@@ -369,10 +339,6 @@ func (a *App) completeKey(c *gin.Context, rp *wa.WebAuthn, u model.User, o keyOw
 			}
 		}
 		switch f.action {
-		case "add":
-			f.step = "register"
-			a.challenge(c, rp, o, f)
-			return
 		case "remove":
 			i := keyIndex(o.Keys, f.target)
 			if len(o.Keys) < 2 || i < 0 {
@@ -403,6 +369,17 @@ func (a *App) completeKey(c *gin.Context, rp *wa.WebAuthn, u model.User, o keyOw
 		return
 	}
 	log.Printf("admin %d passkey %s", u.ID, f.action)
+	if f.action == "add" {
+		// Keep the enrolling browser signed in. All previous tokens are revoked.
+		u.TokenVersion++
+		token, err := a.auth.Issue(&u, sessionTTL)
+		if err != nil {
+			c.JSON(401, gin.H{"error": "密钥已添加，请重新登录"})
+			return
+		}
+		c.JSON(200, gin.H{"ok": true, "token": token})
+		return
+	}
 	c.JSON(200, gin.H{"ok": true})
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { advanceManagement, beginManagement, type Challenge, type KeyAction } from '../../auth/passkey'
+import { manageKey, type KeyAction } from '../../auth/passkey'
 import { changePassword, errMsg, passkeySettings, type PasskeySettings } from '../../../api'
 import { useAuth } from '../../../store'
 import { Button, Form, Input, Modal, message } from '../../../ui'
@@ -49,7 +49,6 @@ export default function LoginSecurity() {
   const [data, setData] = useState<PasskeySettings>()
   const [error, setError] = useState('')
   const [action, setAction] = useState<KeyAction>()
-  const [challenge, setChallenge] = useState<Challenge>()
   const [target, setTarget] = useState('')
   const [busy, setBusy] = useState(false)
   const [form] = Form.useForm()
@@ -63,7 +62,6 @@ export default function LoginSecurity() {
   const available = data.origin === location.origin && !!window.PublicKeyCredential && window.isSecureContext
   const open = (next: KeyAction, id = '') => {
     form.resetFields()
-    setChallenge(undefined)
     setTarget(id)
     setAction(next)
   }
@@ -71,32 +69,29 @@ export default function LoginSecurity() {
     if (!action || busy) return
     setBusy(true)
     try {
-      if (!challenge) {
-        const fields = action === 'add' ? await form.validateFields() : { target }
-        setChallenge(await beginManagement(action, fields))
-        form.resetFields()
+      const fields = action === 'add' ? await form.validateFields() : { target }
+      const { token: current, user, setAuth, logout } = useAuth.getState()
+      const result = await manageKey(action, fields)
+      if (current !== useAuth.getState().token) return
+      if (action === 'add' && result.token && user) {
+        setAuth(result.token, user)
+        setAction(undefined)
+        message.success('已添加通行密钥')
+        setData(undefined)
+        load()
         return
       }
-      const result = await advanceManagement(challenge)
-      if ('ticket' in result) {
-        setChallenge(result)
-        return
-      }
-      useAuth.getState().logout()
+      logout()
       location.replace('/login')
     } catch (e) {
       if (e && typeof e === 'object' && 'errorFields' in e) return
-      setChallenge(undefined)
       message.error(errMsg(e))
     } finally {
       setBusy(false)
     }
   }
-  const nextLabel = challenge?.step === 'register' ? '创建新密钥'
-    : challenge?.step === 'confirm' ? '验证新密钥'
-    : challenge?.step === 'verify' ? '验证已有密钥' : '继续'
   const addLabel = active ? '添加通行密钥' : '启用 Passkey'
-  const title = action === 'disable' ? '关闭 Passkey' : action === 'remove' ? '删除通行密钥' : addLabel
+  const title = action === 'disable' ? '恢复密码登录' : action === 'remove' ? '删除通行密钥' : addLabel
   return <>
     <div className="ui-card settings-card settings-rows">
       {!active && <PasswordSettings />}
@@ -107,7 +102,7 @@ export default function LoginSecurity() {
         </div>
         <div className="settings-actions">
           <Button disabled={!available || data.keys.length >= 10} onClick={() => open('add')}>{addLabel}</Button>
-          {active && <Button disabled={!available} onClick={() => open('disable')}>关闭 Passkey</Button>}
+          {active && <Button disabled={!available} onClick={() => open('disable')}>恢复密码登录</Button>}
         </div>
       </div>
       {data.keys.map(k => <div className="settings-row" key={k.id}>
@@ -118,26 +113,19 @@ export default function LoginSecurity() {
         {data.keys.length > 1 && <Button disabled={!available} onClick={() => open('remove', k.id)}>删除</Button>}
       </div>)}
     </div>
-    <p className="settings-note">
-      {!available && (data.origin ? '请使用支持通行密钥的浏览器访问 ' + data.origin + '。' : '请先设置面板的 HTTPS 域名。')}
-      建议绑定两把独立密钥。全部丢失时，请在服务器执行 <code>singbox-panel admin reset-auth</code>。
-    </p>
+    {!available && <p className="settings-note">
+      {data.origin ? '请使用支持通行密钥的浏览器访问 ' + data.origin + '。' : '请先设置面板的 HTTPS 域名。'}
+    </p>}
     {action && <Modal title={title} open width={MODAL_SM} onCancel={() => { if (!busy) setAction(undefined) }}
-      onOk={submit} confirmLoading={busy} okText={nextLabel}>
-      {action === 'add' && !challenge ? <Form form={form} layout="vertical">
-        {!active && <Form.Item name="password" label="当前密码" rules={[{ required: true }]}>
-          <Input.Password autoComplete="current-password" />
-        </Form.Item>}
+      onOk={submit} confirmLoading={busy} okText={action === 'add' ? '添加' : action === 'disable' ? '确认恢复' : '删除'}>
+      {action === 'add' ? <Form form={form} layout="vertical">
         <Form.Item name="name" label="密钥名称" rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={64} placeholder="例如 MacBook" autoComplete="off" />
         </Form.Item>
-      </Form> : null}
-      <p>{challenge?.step === 'confirm' ? '请选择刚创建的新密钥完成验证。'
-        : challenge?.step === 'register' ? '请在设备或密码管理器中创建新的通行密钥。'
-        : action === 'disable' ? '验证任一已绑定密钥后，将移除所有通行密钥并恢复原密码登录。'
-        : action === 'remove' ? '验证后将删除「' + data.keys.find(k => k.id === target)?.name + '」。'
-        : active ? '请先验证已有密钥，再创建并验证新密钥。' : '创建并验证新密钥后，原密码将暂停使用。'}
-        操作成功后，所有设备都需重新登录。</p>
+      </Form> : <p>{action === 'disable'
+        ? '验证 Passkey 后将移除已添加的全部通行密钥，恢复原密码登录。'
+        : '验证后将删除「' + data.keys.find(k => k.id === target)?.name + '」。'}
+        所有设备都需重新登录。</p>}
     </Modal>}
   </>
 }
