@@ -74,7 +74,9 @@ type userAccessResp struct {
 
 type userListItem struct {
 	model.User
-	NodeCount int `json:"node_count"`
+	NodeCount      int      `json:"node_count"`
+	ServerNames    []string `json:"server_names"`
+	ExternalGroups []string `json:"external_groups"`
 	// Subscription activity in the last 24 hours.
 	SubFetches24h int64 `json:"sub_fetches_24h"`
 	SubIPs24h     int64 `json:"sub_ips_24h"`
@@ -841,13 +843,19 @@ func (a *App) listUsers(c *gin.Context) {
 		return
 	}
 	var forwards []model.PortForward
-	if err := a.db.Select("id").Where("target_type = ? AND target_inbound_id > 0", model.ForwardTargetInbound).Find(&forwards).Error; err != nil {
+	if err := a.db.Select("id", "server_id", "target_type", "target_inbound_id").Find(&forwards).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	var servers []model.Server
+	if err := a.db.Select("id", "name").Order("id").Find(&servers).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	applyServerOrder(a.db, servers)
 	var nodes []model.CustomNode
 	if err := visibleCustomNodes(a.db).
-		Select("id", "all_users", "user_ids", "excluded_user_ids").Find(&nodes).Error; err != nil {
+		Select("enabled", "group", "all_users", "user_ids", "excluded_user_ids").Order("sort_order, id").Find(&nodes).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -870,10 +878,15 @@ func (a *App) listUsers(c *gin.Context) {
 		inboundServers[inbounds[i].ID] = inbounds[i].ServerID
 		serverInboundCounts[inbounds[i].ServerID]++
 	}
-	validForwards := make(map[uint]bool, len(forwards))
-	for i := range forwards {
-		validForwards[forwards[i].ID] = true
+	forwardByID := make(map[uint]model.PortForward, len(forwards))
+	for _, f := range forwards {
+		forwardByID[f.ID] = f
 	}
+	serverIndex := make(map[uint]int, len(servers))
+	for i, s := range servers {
+		serverIndex[s.ID] = i
+	}
+	summary := summarizeExternalNodes(nodes)
 	items := make([]userListItem, 0, len(users))
 	for i := range users {
 		count := 0
@@ -901,24 +914,44 @@ func (a *App) listUsers(c *gin.Context) {
 				}
 			}
 		}
-		if len(users[i].ForwardIDs) > 0 {
-			seenForwards := make(map[uint]bool, len(users[i].ForwardIDs))
-			for _, forwardID := range users[i].ForwardIDs {
-				if validForwards[forwardID] && !seenForwards[forwardID] {
-					seenForwards[forwardID] = true
-					count++
-				}
+		names := []string{}
+		seenServers := map[uint]bool{}
+		for _, id := range users[i].ServerIDs {
+			if seenServers[id] {
+				continue
+			}
+			seenServers[id] = true
+			if idx, ok := serverIndex[id]; ok {
+				names = append(names, servers[idx].Name)
+			} else {
+				names = append(names, fmt.Sprintf("#%d", id))
 			}
 		}
-		for j := range nodes {
-			if nodes[j].HasUser(users[i].ID) {
+		// Forward-only servers follow the configured server order, regardless of target type.
+		var relayIndexes []int
+		for _, id := range normalizedIDs(users[i].ForwardIDs) {
+			f, ok := forwardByID[id]
+			if !ok {
+				continue
+			}
+			if f.TargetType == model.ForwardTargetInbound && f.TargetInboundID > 0 {
 				count++
 			}
+			if idx, ok := serverIndex[f.ServerID]; ok && !seenServers[f.ServerID] {
+				seenServers[f.ServerID] = true
+				relayIndexes = append(relayIndexes, idx)
+			}
 		}
+		sort.Ints(relayIndexes)
+		for _, idx := range relayIndexes {
+			names = append(names, servers[idx].Name)
+		}
+		externalCount, groups := summary.forUser(users[i].ID)
+		count += externalCount
 		recent := activity[users[i].ID]
 		usage := traffic30d[users[i].ID]
 		items = append(items, userListItem{
-			User: users[i], NodeCount: count, SubFetches24h: recent.Fetches, SubIPs24h: recent.IPs,
+			User: users[i], NodeCount: count, ServerNames: names, ExternalGroups: groups, SubFetches24h: recent.Fetches, SubIPs24h: recent.IPs,
 			TrafficUpload30d: usage.Upload, TrafficDownload30d: usage.Download,
 		})
 	}

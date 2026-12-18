@@ -521,7 +521,7 @@ describe('editing a selected user subscription', () => {
         },
       ],
     }
-    const aliceForwarded = { ...alice, server_ids: [], inbound_ids: [], forward_ids: [101], node_count: 1 } as User
+    const aliceForwarded = { ...alice, server_ids: [], inbound_ids: [], forward_ids: [101], node_count: 1, server_names: ['Tokyo'], external_groups: ['External'] } as User
     vi.mocked(listUsers).mockResolvedValue([admin, aliceForwarded])
     vi.mocked(listServers).mockResolvedValue([relayServer, laxServer])
     vi.mocked(getUserAccess).mockResolvedValue({
@@ -533,6 +533,9 @@ describe('editing a selected user subscription', () => {
     const aliceLink = await screen.findByRole('link', { name: '管理 alice' })
     const row = aliceLink.closest('tr')!
     expect(within(row).getByText('Tokyo')).toBeTruthy()
+    expect(within(row).getByText('External')).toBeTruthy()
+    expect(listServers).not.toHaveBeenCalled()
+    expect(listCustomNodes).not.toHaveBeenCalled()
 
     // Navigate to user detail access editor and assign the inbound-targeting forward.
     await act(() => router.navigate('/admin/users/2'))

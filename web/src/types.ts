@@ -11,6 +11,8 @@ export interface User {
   inbound_ipv6_ids?: number[]
   forward_ids?: number[]
   node_count?: number
+  server_names?: string[]
+  external_groups?: string[]
   expire_at: string | null
   enabled: boolean
   last_login_at?: string | null

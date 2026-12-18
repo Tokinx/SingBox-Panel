@@ -210,6 +210,32 @@ func (a *App) listCustomNodes(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	var ids []uint
+	seen := make(map[uint]bool)
+	for i := range nodes {
+		if nodes[i].AllUsers {
+			continue
+		}
+		for _, id := range nodes[i].UserIDs {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	emails := make(map[uint]string, len(ids))
+	for len(ids) > 0 {
+		batch := ids[:min(500, len(ids))]
+		var users []model.User
+		if err := a.db.Select("id", "email").Where("id IN ?", batch).Find(&users).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		for _, user := range users {
+			emails[user.ID] = user.Email
+		}
+		ids = ids[len(batch):]
+	}
 	out := make([]customNodeRow, 0, len(nodes))
 	for i := range nodes {
 		row := customNodeRow{CustomNode: nodes[i]}
@@ -225,13 +251,11 @@ func (a *App) listCustomNodes(c *gin.Context) {
 			}
 		}
 		if !nodes[i].AllUsers && len(nodes[i].UserIDs) > 0 {
-			var users []model.User
-			if err := a.db.Select("email").Where("id IN ?", nodes[i].UserIDs).Find(&users).Error; err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			for _, u := range users {
-				row.UserEmails = append(row.UserEmails, u.Email)
+			// SQLite's IN lookup returned distinct rows in primary key order.
+			for _, id := range normalizedIDs(nodes[i].UserIDs) {
+				if email, ok := emails[id]; ok {
+					row.UserEmails = append(row.UserEmails, email)
+				}
 			}
 		}
 		out = append(out, row)

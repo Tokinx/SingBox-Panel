@@ -3,9 +3,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import { Table } from '../../../ui'
 import type { ColumnsType } from '../../../ui'
 import { ChevronRight } from 'lucide-react'
-import { errMsg, listCustomNodes, listServers, listUsers } from '../../../api'
-import type { CustomNode } from '../../../api'
-import type { Server, User } from '../../../types'
+import { errMsg, listUsers } from '../../../api'
+import type { User } from '../../../types'
 import { formatBytes, relativeTime } from '../../../util'
 import { RequestState } from '../../../components/RequestState'
 import '../../../styles/users.css'
@@ -13,27 +12,9 @@ import '../../../styles/users.css'
 export default function Users() {
   const navigate = useNavigate()
   const [users, setUsers] = useState<User[]>([])
-  const [nodes, setNodes] = useState<CustomNode[]>([])
-  const [servers, setServers] = useState<Server[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [, setNodesLoading] = useState(false)
-  const [, setNodesError] = useState<string | null>(null)
   const userLoadRef = useRef<{ generation: number; controller: AbortController | null }>({ generation: 0, controller: null })
-  const nodeLoadRef = useRef<{ generation: number; controller: AbortController | null }>({ generation: 0, controller: null })
-  const serverNames = (u: User) => {
-    const serverIds = new Set<number>(u.server_ids ?? [])
-    const assignedForwards = new Set<number>(u.forward_ids ?? [])
-    if (assignedForwards.size > 0) {
-      for (const s of servers) {
-        if ((s.forwards ?? []).some((f) => assignedForwards.has(f.id))) {
-          serverIds.add(s.id)
-        }
-      }
-    }
-    return [...serverIds].map((id) => servers.find((s) => s.id === id)?.name ?? `#${id}`)
-  }
-
   const load = () => {
     userLoadRef.current.controller?.abort()
     const controller = new AbortController()
@@ -63,59 +44,6 @@ export default function Users() {
     }
   }, [])
 
-  const loadNodes = () => {
-    nodeLoadRef.current.controller?.abort()
-    const controller = new AbortController()
-    const generation = ++nodeLoadRef.current.generation
-    nodeLoadRef.current.controller = controller
-    setNodesLoading(true)
-    setNodesError(null)
-    listCustomNodes(controller.signal)
-      .then((next) => {
-        if (generation === nodeLoadRef.current.generation) setNodes(next)
-      })
-      .catch((e) => {
-        if (generation === nodeLoadRef.current.generation && !controller.signal.aborted) setNodesError(errMsg(e))
-      })
-      .finally(() => {
-        if (generation === nodeLoadRef.current.generation) {
-          nodeLoadRef.current.controller = null
-          setNodesLoading(false)
-        }
-      })
-  }
-  useEffect(() => {
-    loadNodes()
-    return () => {
-      nodeLoadRef.current.generation++
-      nodeLoadRef.current.controller?.abort()
-    }
-  }, [])
-  useEffect(() => {
-    const controller = new AbortController()
-    listServers(controller.signal)
-      .then((next) => {
-        if (!controller.signal.aborted) setServers(next)
-      })
-      .catch(() => {
-        // Names are decoration for the 服务器 column; counts still render.
-      })
-    return () => controller.abort()
-  }, [])
-
-  // A custom node is visible to a user when it targets everyone (minus
-  // exclusions) or lists the user explicitly. Mirrors model.CustomNode.HasUser.
-  const nodeVisible = (node: CustomNode, userID: number) =>
-    node.enabled && (node.all_users ? !node.excluded_user_ids?.includes(userID) : node.user_ids?.includes(userID))
-  const externalGroups = (u: User) => {
-    const counts = new Map<string, number>()
-    for (const node of nodes) {
-      if (!nodeVisible(node, u.id)) continue
-      const key = node.group || '未分组'
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-    }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1])
-  }
   const lastActive = (u: User) => {
     const login = u.last_login_at ? new Date(u.last_login_at).getTime() : 0
     const sub = u.last_sub_at ? new Date(u.last_sub_at).getTime() : 0
@@ -144,8 +72,8 @@ export default function Users() {
       render: (_, u) => {
         // Panel nodes by server, external nodes by group; no per-node detail.
         const chips = [
-          ...serverNames(u).map((name) => ({ key: `s-${name}`, label: name, external: false })),
-          ...externalGroups(u).map(([group]) => ({ key: `g-${group}`, label: group, external: true })),
+          ...(u.server_names ?? []).map((name) => ({ key: `s-${name}`, label: name, external: false })),
+          ...(u.external_groups ?? []).map((group) => ({ key: `g-${group}`, label: group, external: true })),
         ]
         if (!chips.length) return <span className="faint">未分配</span>
         const shown = chips.slice(0, 3)
