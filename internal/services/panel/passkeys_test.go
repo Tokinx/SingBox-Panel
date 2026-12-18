@@ -115,3 +115,12 @@ func TestPasskeyLifecycle(t *testing.T) {
 		t.Fatal("original password not restored")
 	}
 }
+
+func TestInvalidPasskeyTicketsAreThrottled(t *testing.T) {
+	a := newAuthTestApp(t)
+	body := map[string]string{"ticket": "invalid"}
+	for range ipHardFails {
+		keyPost(t, a, "/api/auth/passkey", "", body, 400)
+	}
+	keyPost(t, a, "/api/auth/passkey", "", body, 429)
+}

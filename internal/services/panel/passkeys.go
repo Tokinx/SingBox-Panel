@@ -192,6 +192,18 @@ func (a *App) passkeyRequest(c *gin.Context) {
 			a.login.fail(key)
 		}
 	}
+	var f keyFlow
+	if req.Ticket != "" {
+		var ok bool
+		f, ok = a.passkeyFlows.take(req.Ticket)
+		if !ok || public != (f.action == "login") {
+			if public && a.login != nil {
+				a.login.fail("passkey:" + clientIP(c))
+			}
+			rejectKey(c)
+			return
+		}
+	}
 	rp, err := a.relyingParty()
 	if err != nil {
 		c.JSON(400, gin.H{"error": "请检查面板 HTTPS 域名配置"})
@@ -215,8 +227,7 @@ func (a *App) passkeyRequest(c *gin.Context) {
 		a.beginKey(c, rp, u, owner, req)
 		return
 	}
-	f, ok := a.passkeyFlows.take(req.Ticket)
-	if !ok || f.uid != u.ID || f.version != u.TokenVersion || public != (f.action == "login") {
+	if f.uid != u.ID || f.version != u.TokenVersion {
 		rejectKey(c)
 		return
 	}
