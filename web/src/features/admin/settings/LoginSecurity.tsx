@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { changePassword, errMsg } from '../../../api'
+import { useEffect, useState } from 'react'
+import { manageKeys, type KeyAction } from '../../auth/passkey'
+import { changePassword, errMsg, passkeySettings, type PasskeySettings } from '../../../api'
 import { useAuth } from '../../../store'
 import { Button, Form, Input, Modal, message } from '../../../ui'
 import { MODAL_SM } from '../../../ui/modal'
@@ -45,5 +46,80 @@ function PasswordSettings() {
 }
 
 export default function LoginSecurity() {
-  return <div className="ui-card settings-card settings-rows"><PasswordSettings /></div>
+  const [data, setData] = useState<PasskeySettings>()
+  const [error, setError] = useState('')
+  const [action, setAction] = useState<KeyAction>()
+  const [target, setTarget] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [form] = Form.useForm()
+  const load = () => {
+    setError('')
+    passkeySettings().then(setData).catch(e => setError(errMsg(e)))
+  }
+  useEffect(load, [])
+  if (!data) return error ? <Button onClick={load}>{error}，点击重试</Button> : <span>正在读取登录方式…</span>
+  const active = data.keys.length > 0
+  const available = data.origin === location.origin && !!window.PublicKeyCredential && window.isSecureContext
+  const open = (next: KeyAction, id = '') => {
+    form.resetFields()
+    setTarget(id)
+    setAction(next)
+  }
+  const submit = async () => {
+    if (!action || busy) return
+    const fields = action === 'add' ? await form.validateFields() : { target }
+    setBusy(true)
+    try {
+      await manageKeys(action, fields)
+      useAuth.getState().logout()
+      location.replace('/login')
+    } catch (e) {
+      message.error(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const addLabel = active ? '添加通行密钥' : '启用 Passkey'
+  const title = action === 'disable' ? '关闭 Passkey' : action === 'remove' ? '删除通行密钥' : addLabel
+  return <>
+    <div className="ui-card settings-card settings-rows">
+      {!active && <PasswordSettings />}
+      <div className="settings-row">
+        <div className="settings-row-main">
+          <b>通行密钥</b>
+          <span className="settings-row-meta">{active ? '已禁用密码登录' : '启用后只能使用 Passkey 登录'}</span>
+        </div>
+        <div className="settings-actions">
+          <Button disabled={!available || data.keys.length >= 10} onClick={() => open('add')}>{addLabel}</Button>
+          {active && <Button disabled={!available} onClick={() => open('disable')}>关闭 Passkey</Button>}
+        </div>
+      </div>
+      {data.keys.map(k => <div className="settings-row" key={k.id}>
+        <div className="settings-row-main">
+          <b className="break-all">{k.name}</b>
+          <span className="settings-row-meta">创建于 {new Date(k.created).toLocaleDateString()} · {k.last_used ? '最后使用 ' + new Date(k.last_used).toLocaleString() : '尚未使用'}</span>
+        </div>
+        {data.keys.length > 1 && <Button disabled={!available} onClick={() => open('remove', k.id)}>删除</Button>}
+      </div>)}
+    </div>
+    <p className="settings-note">
+      {!available && (data.origin ? '请使用支持通行密钥的浏览器访问 ' + data.origin + '。' : '请先设置面板的 HTTPS 域名。')}
+      建议绑定两把独立密钥。全部丢失时，请在服务器执行 <code>singbox-panel admin reset-auth</code>。
+    </p>
+    {action && <Modal title={title} open width={MODAL_SM} onCancel={() => { if (!busy) setAction(undefined) }}
+      onOk={submit} confirmLoading={busy} okText={title}>
+      {action === 'add' ? <Form form={form} layout="vertical">
+        {!active && <Form.Item name="password" label="当前密码" rules={[{ required: true }]}>
+          <Input.Password autoComplete="current-password" />
+        </Form.Item>}
+        <Form.Item name="name" label="密钥名称" rules={[{ required: true, whitespace: true }]}>
+          <Input maxLength={64} placeholder="例如 MacBook" autoComplete="off" />
+        </Form.Item>
+      </Form> : null}
+      <p>{action === 'disable' ? '验证任一已绑定密钥后，将移除所有通行密钥并恢复原密码登录。'
+        : action === 'remove' ? '验证后将删除「' + data.keys.find(k => k.id === target)?.name + '」。'
+        : active ? '请先验证已有密钥，再创建并验证新密钥。' : '创建并验证新密钥后，原密码将暂停使用。'}
+        操作成功后，所有设备都需重新登录。</p>
+    </Modal>}
+  </>
 }

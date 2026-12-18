@@ -430,6 +430,11 @@ var applicationMigrations = []schemaMigration{
 		name:    "unified clash profiles",
 		up:      migrateClashProfiles,
 	},
+	{
+		version: 42,
+		name:    "administrator passkeys",
+		up:      func(tx *gorm.DB) error { return tx.AutoMigrate(&model.User{}) },
+	},
 }
 
 // migrationReplaySafe records whether an interrupted attempt of each migration
@@ -490,6 +495,7 @@ var migrationReplaySafe = map[uint]bool{
 	39: true,  // no-op compatibility migration
 	40: true,  // AutoMigrate adds clash_templates table and user clash_config column
 	41: false, // DML migration creates profile rows from legacy v40 settings/templates
+	42: true,  // AutoMigrate adds user passkeys column
 }
 
 func migratePortForwards(db *gorm.DB) error {

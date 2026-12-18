@@ -702,3 +702,12 @@ export const previewClashConfig = (
   signal?: AbortSignal,
 ) =>
   http.post<ClashPreviewResponse>('/api/admin/clash/preview', body, { signal }).then((r) => r.data)
+
+export interface PasskeySettings {
+  keys: { id: string; name: string; created: string; last_used: string | null }[]
+  origin: string
+}
+export const loginMode = () => http.get<{ passkey: boolean }>('/api/auth/mode').then(r => r.data.passkey)
+export const passkeySettings = () => http.get<PasskeySettings>('/api/user/passkeys').then(r => r.data)
+export const passkeyStep = <T>(login: boolean, body: unknown) =>
+  http.post<T>(login ? '/api/auth/passkey' : '/api/user/passkeys', body).then(r => r.data)

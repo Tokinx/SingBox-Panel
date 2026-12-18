@@ -114,6 +114,10 @@ func (a *App) handleChangePassword(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 		return
 	}
+	if u.Passkeys != "" || !sameSession(c, &u) {
+		c.JSON(403, gin.H{"error": "当前登录方式不允许修改密码"})
+		return
+	}
 	// Throttle guesses at the current password like logins are throttled.
 	// Otherwise a stolen session could recover the plaintext password (often
 	// reused elsewhere) at full bcrypt speed. Keyed by account, not address: the

@@ -20,6 +20,7 @@ import (
 
 // App is the panel HTTP server and its dependencies.
 type App struct {
+	passkeyFlows        flowStore
 	cfg                 config.PanelConfig
 	db                  *gorm.DB
 	hub                 *Hub
@@ -138,6 +139,8 @@ func (a *App) routes() *gin.Engine {
 	r.GET("/api/agent/checksum", a.handleAgentChecksum)
 	r.GET("/api/agent/ws", a.handleAgentWS)
 	r.POST("/api/auth/login", a.handleLogin)
+	r.GET("/api/auth/mode", a.authMode)
+	r.POST("/api/auth/passkey", a.passkeyRequest)
 	r.GET(a.cfg.Subscription.PathPrefix+"/:token", a.handleSubscription)
 	r.GET("/api/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
 	r.GET("/api/ready", a.handleReady)
@@ -147,6 +150,8 @@ func (a *App) routes() *gin.Engine {
 	user.Use(a.auth.Middleware())
 	{
 		user.POST("/auth/logout", a.handleLogout)
+		user.GET("/user/passkeys", a.listPasskeys)
+		user.POST("/user/passkeys", a.passkeyRequest)
 		user.GET("/user/me", a.handleMe)
 		user.GET("/user/subscription-sync", a.handleSubscriptionSync)
 		user.POST("/user/reset-sub", a.handleResetSub)

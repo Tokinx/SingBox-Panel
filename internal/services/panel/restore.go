@@ -258,7 +258,19 @@ func (a *App) restoreBackupReader(c *gin.Context, src io.Reader) (restartSchedul
 		return
 	}
 
+	protected, err := preservePasskeyAuth(a.db, staged)
+	if err != nil {
+		if pool, e := staged.DB(); e == nil {
+			_ = pool.Close()
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无法安全保留当前管理员登录方式，已取消恢复"})
+		return
+	}
 	runtimeSecret, secretWarning := restoreRuntimeJWTSecret(a, importedSecret)
+	if protected {
+		runtimeSecret = a.cfg.JWTSecret
+		secretWarning = "已保留当前管理员的登录凭证及签名密钥，请使用备份中的管理员用户名重新登录"
+	}
 	if runtimeSecret == "" {
 		if sqlDB, closeErr := staged.DB(); closeErr == nil {
 			_ = sqlDB.Close()
@@ -462,6 +474,37 @@ func (a *App) restoreOneDriveSettings(staged *gorm.DB, current oneDriveSettings,
 		return "备份中的 OneDrive 配置无法解密，已清除；请重新连接 OneDrive", target.saveOneDriveSettings(defaultOneDriveSettings())
 	}
 	return "", target.saveOneDriveSettings(archived)
+}
+
+// A web restore must neither downgrade a passkey account nor resurrect
+// revoked keys. Password-only migrations keep their existing semantics.
+func preservePasskeyAuth(live, staged *gorm.DB) (bool, error) {
+	var count int64
+	for _, db := range []*gorm.DB{live, staged} {
+		var n int64
+		if err := db.Model(&model.User{}).Where("role = ? AND passkeys <> ''", model.RoleAdmin).Count(&n).Error; err != nil {
+			return false, err
+		}
+		count += n
+	}
+	if count == 0 {
+		return false, nil
+	}
+	current, err := singleAdmin(live)
+	if err != nil {
+		return false, err
+	}
+	target, err := singleAdmin(staged)
+	if err != nil {
+		return false, err
+	}
+	result := staged.Model(&model.User{}).Where("id = ?", target.ID).UpdateColumns(map[string]any{
+		"passkeys": current.Passkeys, "password": current.Password, "token_version": max(current.TokenVersion, target.TokenVersion) + 1,
+	})
+	if result.RowsAffected != 1 {
+		return false, errors.New("cannot preserve administrator")
+	}
+	return true, result.Error
 }
 
 func validateRestoredAdministrators(db *gorm.DB) error {

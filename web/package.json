@@ -11,6 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "^14.2.0",
     "@tanstack/react-virtual": "^3.14.22",
     "axios": "^1.21.0",
     "class-variance-authority": "^0.7.1",

@@ -110,6 +110,11 @@ func (a *App) handleLogin(c *gin.Context) {
 		a.rejectLoginAttempt(c, ipKey, pairKey, acctKey, http.StatusForbidden, "该账号仅用于订阅分发，不支持登录面板")
 		return
 	}
+	if u.Passkeys != "" {
+		checkPassword(dummyHash, req.Password)
+		a.loginFailed(c, ipKey, pairKey, acctKey)
+		return
+	}
 	if !checkPassword(u.Password, req.Password) {
 		a.loginFailed(c, ipKey, pairKey, acctKey)
 		return
@@ -126,6 +131,10 @@ func (a *App) handleLogin(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "账号已停用或已到期"})
 		return
 	}
+	a.finishLogin(c, u)
+}
+
+func (a *App) finishLogin(c *gin.Context, u model.User) {
 	tok, err := a.auth.Issue(&u, sessionTTL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "token error"})

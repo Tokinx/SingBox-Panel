@@ -231,7 +231,7 @@ export default function Settings() {
       title: '从 OneDrive 恢复备份',
       content: (
         <>
-          <p>将用 <b>{name}</b> 覆盖全部数据，完成后面板重启。</p>
+          <p>将用 <b>{name}</b> 恢复备份数据，完成后面板重启。</p>
         </>
       ),
       okText: '确认恢复',
@@ -281,7 +281,7 @@ export default function Settings() {
     }
     Modal.confirm({
       title: '恢复备份',
-      content: <>将用 <b>{restoreFile?.name}</b> 覆盖全部数据，完成后需重新登录。</>,
+      content: <>将用 <b>{restoreFile?.name}</b> 恢复备份数据，完成后需重新登录。</>,
       okText: '确认恢复',
       okButtonProps: { danger: true },
       cancelText: '取消',
@@ -623,7 +623,7 @@ export default function Settings() {
         <p className="ui-upload-hint mono">.tar.gz</p>
       </Upload.Dragger>
       <div className="settings-card-foot">
-        <span className="settings-note">将覆盖全部数据并重启面板</span>
+        <span className="settings-note">恢复后面板会重启。当前或备份中启用了 Passkey 时，保留当前登录凭证。</span>
         <div className="settings-actions">
           <Button danger type="primary" loading={restoring} disabled={!restoreFile || cloudRestoring} onClick={doRestore}>
             恢复并重启

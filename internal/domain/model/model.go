@@ -69,6 +69,7 @@ type User struct {
 	Email           string  `gorm:"uniqueIndex;size:191" json:"email"`
 	EmailNormalized *string `gorm:"uniqueIndex;size:191" json:"-"`
 	Password        string  `json:"-"` // bcrypt hash
+	Passkeys        string  `gorm:"type:text" json:"-"`
 	Role            Role    `gorm:"size:16;index" json:"role"`
 
 	// ServerIDs are the nodes this user is provisioned on and can subscribe to.
