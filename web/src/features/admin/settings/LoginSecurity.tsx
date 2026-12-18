@@ -85,6 +85,7 @@ export default function LoginSecurity() {
       useAuth.getState().logout()
       location.replace('/login')
     } catch (e) {
+      if (e && typeof e === 'object' && 'errorFields' in e) return
       setChallenge(undefined)
       message.error(errMsg(e))
     } finally {
