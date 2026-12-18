@@ -16,5 +16,6 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    manifest: 'asset-manifest.json',
   },
 })

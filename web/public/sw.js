@@ -5,15 +5,16 @@
  * 1. /api/ is never cached. The panel is an authenticated admin tool; API
  *    responses, the agent WebSocket and the SSE streams must always hit the
  *    network, so every /api/ request is passed straight through.
- * 2. /assets/* is served cache-first. Vite emits content-hashed bundle names,
+ * 2. Only immutable /assets/* responses are stored cache-first. Vite emits content-hashed bundle names,
  *    so a given URL can never change content and is safe to keep forever.
  * 3. index.html is never content-hashed and an in-place panel upgrade swaps
  *    which bundles it references. A stale shell therefore means a blank page
  *    pointing at deleted chunks, so navigations are network-first and the
  *    cached copy only answers when the backend is genuinely unreachable.
- * 4. Everything else (icons, manifest, logos) revalidates in the background.
+ * 4. The manifest and worker go straight to the network. Icons and logos
+ *    revalidate in the background.
  */
-const VERSION = 'v1'
+const VERSION = 'v2'
 const SHELL_CACHE = `sbp-shell-${VERSION}`
 const ASSET_CACHE = `sbp-assets-${VERSION}`
 const CURRENT_CACHES = [SHELL_CACHE, ASSET_CACHE]
@@ -66,6 +67,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return
 
+  if (request.headers.has('Range')) return
+  if (url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest') return
+  if (url.pathname === '/index.html' && request.mode !== 'navigate') return
+
   if (request.mode === 'navigate') {
     event.respondWith(handleNavigation(request))
     return
@@ -105,7 +110,9 @@ async function cacheFirst(cacheName, request) {
   if (cached) return cached
   try {
     const response = await fetch(request)
-    if (response.ok) await cache.put(request, response.clone())
+    if (response.status === 200 && response.headers.get('Cache-Control')?.includes('immutable')) {
+      await cache.put(request, response.clone())
+    }
     return response
   } catch (error) {
     const retry = await cache.match(request)

@@ -305,53 +305,26 @@ func (a *App) mountFrontend(r *gin.Engine) {
 		log.Printf("cannot register webmanifest MIME type: %v", err)
 	}
 
-	for _, staticDir := range []string{"assets", "logos"} {
-		path := filepath.Join(dir, staticDir)
-		if dirExists(path) {
-			r.Static("/"+staticDir, path)
-		}
-	}
-	// Root-level files live next to index.html in the built dist and must be
-	// served verbatim — the NoRoute fallback would otherwise answer with
-	// index.html and the browser would never see the icon, manifest or worker.
-	rootFiles := []struct {
-		name string
-		// cacheControl is empty for files that keep the previous behaviour
-		// (no explicit header, so the browser applies heuristic freshness).
-		cacheControl string
-	}{
-		{name: "favicon.svg"},
-		{name: "favicon-32x32.png"},
-		{name: "apple-touch-icon.png"},
-		// PWA entry points, revalidated on every load. None of them is
-		// content-hashed, so a long max-age would strand an installed app on an
-		// outdated worker (delaying an in-place upgrade by up to 24h) or on a
-		// manifest still pointing at icons the new build replaced.
-		{name: "manifest.webmanifest", cacheControl: "no-cache"},
-		{name: "sw.js", cacheControl: "no-cache"},
-		{name: "icon-192.png", cacheControl: "no-cache"},
-		{name: "icon-512.png", cacheControl: "no-cache"},
-		{name: "icon-maskable-192.png", cacheControl: "no-cache"},
-		{name: "icon-maskable-512.png", cacheControl: "no-cache"},
-	}
-	for _, file := range rootFiles {
-		path := filepath.Join(dir, file.name)
-		if !fileExists(path) {
-			continue
-		}
-		// sw.js in particular must never fall through to the SPA catch-all: a
-		// worker script is parsed as JavaScript, so an HTML response makes
-		// registration fail and silently disables installation for the origin.
-		serve := func(c *gin.Context) {
-			if file.cacheControl != "" {
-				c.Header("Cache-Control", file.cacheControl)
+	assets := newFrontendAssets(dir)
+	for _, prefix := range []string{"assets", "logos"} {
+		if dirExists(filepath.Join(dir, prefix)) {
+			serve := func(c *gin.Context) {
+				assets.serve(c, prefix+c.Param("file"))
 			}
-			c.File(path)
+			r.GET("/"+prefix+"/*file", serve)
+			r.HEAD("/"+prefix+"/*file", serve)
 		}
-		r.GET("/"+file.name, serve)
-		// gin does not infer HEAD from GET, and net/http drops the body of a
-		// HEAD response for us.
-		r.HEAD("/"+file.name, serve)
+	}
+	for _, name := range []string{
+		"favicon.svg", "favicon-32x32.png", "apple-touch-icon.png",
+		"manifest.webmanifest", "sw.js", "icon-192.png", "icon-512.png",
+		"icon-maskable-192.png", "icon-maskable-512.png",
+	} {
+		if fileExists(filepath.Join(dir, name)) {
+			serve := func(c *gin.Context) { assets.serve(c, name) }
+			r.GET("/"+name, serve)
+			r.HEAD("/"+name, serve)
+		}
 	}
 	r.NoRoute(func(c *gin.Context) {
 		if strings.HasPrefix(c.Request.URL.Path, "/api") {
@@ -366,7 +339,7 @@ func (a *App) mountFrontend(r *gin.Engine) {
 			c.Header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
 			c.Header("Pragma", "no-cache")
 			c.Header("Expires", "0")
-			c.File(index)
+			assets.serve(c, "index.html")
 			return
 		}
 		c.String(http.StatusOK,
