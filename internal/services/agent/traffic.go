@@ -27,6 +27,9 @@ type trafficSampler struct {
 	mu                   sync.Mutex
 	buckets              map[int64]*collectedTrafficBucket
 	accountingSession    string
+	lastFreeze           time.Time
+	retryAt              time.Time
+	retryDelay           time.Duration
 	reportSequence       uint64
 	report               *protocol.TrafficReport
 	connectionAccounting bool
@@ -412,18 +415,8 @@ func (s *trafficSampler) snapshot() *protocol.TrafficSnapshot {
 	if !s.trafficAvailable() {
 		return nil
 	}
-	upload, download := s.nodeTotals()
-	snapshot := &protocol.TrafficSnapshot{
-		UploadTotal:      upload,
-		DownloadTotal:    download,
-		UploadRate:       s.uploadRate,
-		DownloadRate:     s.downloadRate,
-		TCPConnections:   s.tcpConnections,
-		UDPConnections:   s.udpConnections,
-		SampledAt:        s.lastSample.Unix(),
-		PeakUploadRate:   s.peakUpload,
-		PeakDownloadRate: s.peakDownload,
-	}
+	snapshot := s.buildLiveSnapshotLocked()
+	snapshot.AccountingVersion = 0
 	for _, delta := range s.pendingPorts {
 		snapshot.Ports = append(snapshot.Ports, delta)
 	}
@@ -514,4 +507,22 @@ func subtractCounter(current, sent uint64) uint64 {
 		return 0
 	}
 	return current - sent
+}
+
+func (s *trafficSampler) buildLiveSnapshotLocked() *protocol.TrafficSnapshot {
+	if !s.trafficAvailable() {
+		return &protocol.TrafficSnapshot{AccountingVersion: 2, Unavailable: true}
+	}
+	upload, download := s.nodeTotals()
+	return &protocol.TrafficSnapshot{AccountingVersion: 2,
+		UploadTotal:      upload,
+		DownloadTotal:    download,
+		UploadRate:       s.uploadRate,
+		DownloadRate:     s.downloadRate,
+		TCPConnections:   s.tcpConnections,
+		UDPConnections:   s.udpConnections,
+		SampledAt:        s.lastSample.Unix(),
+		PeakUploadRate:   s.peakUpload,
+		PeakDownloadRate: s.peakDownload,
+	}
 }

@@ -136,14 +136,16 @@ func (c *Client) SendEvent(t protocol.MessageType, payload any) bool {
 // WebSocket. This is a local write receipt, not acknowledgement that the panel
 // received or persisted it. A false return means no callback was queued.
 func (c *Client) sendEvent(t protocol.MessageType, payload any, onComplete func(bool)) bool {
+	return c.sendSessionEvent(c.activeSession.Load(), t, payload, onComplete)
+}
+func (c *Client) sendSessionEvent(session uint64, t protocol.MessageType, payload any, onComplete func(bool)) bool {
 	env, err := protocol.NewEnvelope(t, "", payload)
 	if err != nil {
 		return false
 	}
 	c.eventMu.Lock()
 	defer c.eventMu.Unlock()
-	session := c.activeSession.Load()
-	if session == 0 {
+	if session == 0 || session != c.activeSession.Load() {
 		return false
 	}
 	select {

@@ -32,21 +32,25 @@ type Agent struct {
 	logStream *logStreamer
 	// Only one delta-bearing report may be queued until its write completes.
 	trafficReportInFlight atomic.Bool
+	reportBatchInterval   time.Duration
 }
 
 // New builds an Agent and wires the client callbacks.
 func New(cfg Config) *Agent {
 	a := &Agent{
-		cfg:       cfg,
-		traffic:   newTrafficSampler(),
-		logStream: newLogStreamer(),
+		cfg:                 cfg,
+		reportBatchInterval: 15 * time.Second,
+		traffic:             newTrafficSampler(),
+		logStream:           newLogStreamer(),
 	}
+	a.traffic.lastFreeze = time.Now()
 	a.client = NewClient(cfg.PanelURL, cfg.Token, cfg.Insecure)
 	a.client.Register = a.register
 	a.client.Heartbeat = a.heartbeat
 	a.client.OnCommand = a.onCommand
 	a.client.OnTrafficAck = a.traffic.acknowledgeReport
 	a.client.OnConnected = func() {
+		a.reportTrafficAt(time.Now(), true)
 		if err := markAgentReady(a.cfg.AgentVersion); err != nil {
 			log.Printf("agent: write readiness marker: %v", err)
 		}
@@ -91,15 +95,19 @@ func (a *Agent) trafficReportLoop(ctx context.Context) {
 }
 
 func (a *Agent) reportTraffic() {
-	if !a.trafficReportInFlight.CompareAndSwap(false, true) {
+	a.reportTrafficAt(time.Now(), false)
+}
+func (a *Agent) reportTrafficAt(now time.Time, reconnect bool) {
+	session := a.client.activeSession.Load()
+	if session == 0 || !a.trafficReportInFlight.CompareAndSwap(false, true) {
 		return
 	}
-	snap := a.traffic.accountingSnapshot()
+	snap := a.traffic.scheduledSnapshot(now, a.reportBatchInterval, reconnect)
 	if snap == nil {
 		a.trafficReportInFlight.Store(false)
 		return
 	}
-	if !a.client.sendEvent(protocol.EvtTraffic, protocol.TrafficEvt{Traffic: snap}, func(_ bool) {
+	if !a.client.sendSessionEvent(session, protocol.EvtTraffic, protocol.TrafficEvt{Traffic: snap}, func(_ bool) {
 		// A socket receipt only releases the queue slot. The batch is retained
 		// until a matching traffic_ack confirms database commit on the panel.
 		a.trafficReportInFlight.Store(false)

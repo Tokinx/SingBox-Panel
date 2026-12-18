@@ -51,12 +51,9 @@ func (s *trafficSampler) addUserBucket(now time.Time, key userTrafficKey, delta 
 // bytes in separate buckets. Successful socket writes do not drain it: only
 // the panel's post-commit receipt can do that, even after a reconnect.
 func (s *trafficSampler) accountingSnapshot() *protocol.TrafficSnapshot {
-	snapshot := s.snapshot()
-	if snapshot == nil {
-		snapshot = &protocol.TrafficSnapshot{Unavailable: true}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	snapshot := s.buildLiveSnapshotLocked()
 	if s.report == nil && len(s.buckets) > 0 {
 		if s.accountingSession == "" {
 			s.accountingSession = uuid.NewString()
@@ -115,9 +112,9 @@ func (s *trafficSampler) accountingSnapshot() *protocol.TrafficSnapshot {
 		clear(s.pendingUsers)
 		s.peakUpload, s.peakDownload = 0, 0
 	}
-	snapshot.AccountingVersion = 2
+
 	snapshot.Report = s.report
-	snapshot.Ports, snapshot.Users = nil, nil
+
 	return snapshot
 }
 
@@ -126,5 +123,95 @@ func (s *trafficSampler) acknowledgeReport(ack protocol.TrafficAck) {
 	defer s.mu.Unlock()
 	if s.report != nil && s.report.Session == ack.Session && s.report.Sequence == ack.Sequence {
 		s.report = nil
+		s.retryDelay = 0
+		s.retryAt = time.Time{}
 	}
+}
+
+func (s *trafficSampler) liveSnapshot() *protocol.TrafficSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buildLiveSnapshotLocked()
+}
+
+func (s *trafficSampler) hasPendingReport() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.report != nil
+}
+
+func (s *trafficSampler) shouldFreezeReport(now time.Time, interval time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.report != nil {
+		return false
+	}
+	minute := now.UTC().Truncate(time.Minute).Unix()
+	entries := 0
+	for k, b := range s.buckets {
+
+		if !b.hasBytes() {
+			if k < minute {
+				delete(s.buckets, k)
+			}
+			continue
+		}
+		entries += len(b.ports) + len(b.users)
+		if interval == 0 || k < minute || entries >= 2048 || now.Sub(s.lastFreeze) >= interval {
+			return true
+		}
+	}
+	return false
+}
+
+// Retry only the existing batch. An ACK racing this tick must not force
+// an early freeze of the next minute.
+func (s *trafficSampler) scheduledSnapshot(now time.Time, interval time.Duration, reconnect bool) *protocol.TrafficSnapshot {
+	s.mu.Lock()
+	if s.report != nil {
+		snap := s.buildLiveSnapshotLocked()
+		if reconnect || interval == 0 || !now.Before(s.retryAt) {
+			snap.Report = s.report
+			if reconnect {
+				s.retryDelay = 0
+			}
+			s.scheduleRetryLocked(now)
+		}
+		s.mu.Unlock()
+		return snap
+	}
+	s.mu.Unlock()
+	if !s.shouldFreezeReport(now, interval) {
+		return s.liveSnapshot()
+	}
+	snap := s.accountingSnapshot()
+	s.mu.Lock()
+	if snap.Report != nil && s.report == snap.Report {
+		s.lastFreeze = now
+		s.scheduleRetryLocked(now)
+	}
+	s.mu.Unlock()
+	return snap
+}
+
+func (s *trafficSampler) scheduleRetryLocked(now time.Time) {
+	s.retryDelay = min(15*time.Second, max(3*time.Second, 2*s.retryDelay))
+	s.retryAt = now.Add(s.retryDelay)
+}
+
+func (b *collectedTrafficBucket) hasBytes() bool {
+	if b.Upload != 0 || b.Download != 0 {
+		return true
+	}
+	for _, v := range b.ports {
+		if v.Upload != 0 || v.Download != 0 {
+			return true
+		}
+	}
+	for _, v := range b.users {
+		if v.Upload != 0 || v.Download != 0 {
+			return true
+		}
+	}
+	return false
 }
