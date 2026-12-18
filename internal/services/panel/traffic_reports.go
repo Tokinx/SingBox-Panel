@@ -56,12 +56,10 @@ func recordTimestampedTraffic(db *gorm.DB, serverID uint, snapshot *protocol.Tra
 			live["traffic_upload_rate"], live["traffic_download_rate"] = 0, 0
 			live["traffic_tcp_connections"], live["traffic_udp_connections"] = 0, 0
 		}
-		if err := tx.Model(&model.Server{}).Where("id = ?", serverID).Updates(live).Error; err != nil {
-			return err
-		}
+		updateServer := func() error { return tx.Model(&model.Server{}).Where("id = ?", serverID).Updates(live).Error }
 		report := snapshot.Report
 		if report == nil {
-			return nil
+			return updateServer()
 		}
 		cursor := model.TrafficReportCursor{ServerID: serverID, Session: report.Session}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&cursor).Error; err != nil {
@@ -71,19 +69,25 @@ func recordTimestampedTraffic(db *gorm.DB, serverID uint, snapshot *protocol.Tra
 			return err
 		}
 		if report.Sequence <= cursor.Sequence {
-			return nil
+			return updateServer()
 		}
 		// Restoring an older panel database can rewind this cursor while the
 		// Agent keeps running with newer, already acknowledged sequence numbers.
 		// Missing historical batches cannot be recovered from that Agent, but
 		// they must not prevent its subsequent usage from being accepted.
-		inbounds, err := loadTrafficInbounds(tx, serverID)
-		if err != nil {
-			return err
+		var hasPorts, hasUsers bool
+		for _, bucket := range report.Buckets {
+			hasPorts = hasPorts || len(bucket.Ports) > 0
+			hasUsers = hasUsers || len(bucket.Users) > 0
 		}
-		fwdByTag, _, err := loadTrafficForwards(tx, serverID)
-		if err != nil {
-			return err
+		var inbounds []model.Inbound
+		var fwdByTag map[string]trafficForwardInfo
+		var err error
+		if hasPorts || hasUsers {
+			inbounds, err = loadTrafficInbounds(tx, serverID)
+			if err != nil {
+				return err
+			}
 		}
 		inboundIDs := make(map[string]uint, len(inbounds))
 		for _, inbound := range inbounds {
@@ -109,7 +113,15 @@ func recordTimestampedTraffic(db *gorm.DB, serverID uint, snapshot *protocol.Tra
 						Value: trafficBucketValue{Upload: port.Upload, Download: port.Download,
 							UploadRate: port.UploadRate, DownloadRate: port.DownloadRate},
 					})
-				} else if fwd, ok := fwdByTag[port.Inbound]; ok && fwd.ForwardID != 0 {
+					continue
+				}
+				if fwdByTag == nil {
+					fwdByTag, _, err = loadTrafficForwards(tx, serverID)
+					if err != nil {
+						return err
+					}
+				}
+				if fwd, ok := fwdByTag[port.Inbound]; ok && fwd.ForwardID != 0 {
 					deltas = append(deltas, trafficBucketDelta{
 						Key: trafficBucketKey{ServerID: serverID, ForwardID: fwd.ForwardID, Bucket: at},
 						Value: trafficBucketValue{Upload: port.Upload, Download: port.Download,
@@ -117,25 +129,26 @@ func recordTimestampedTraffic(db *gorm.DB, serverID uint, snapshot *protocol.Tra
 					})
 				}
 			}
-			if server.ConfigMode != model.ConfigModeRaw {
+			if len(bucket.Users) > 0 && server.ConfigMode != model.ConfigModeRaw {
 				users = append(users, multiUserTrafficDeltas(serverID, inbounds, bucket.Users, at.Truncate(time.Hour))...)
 			}
 		}
-		resolver := &trafficWriter{db: tx}
-		resolved, err := resolver.resolveUserDeltas(users, now)
-		if err != nil {
+		if err := writeTrafficBucketsInTx(tx, deltas); err != nil {
 			return err
 		}
-		if err := writeTrafficBuckets(tx, deltas); err != nil {
-			return err
+		if len(users) > 0 {
+			resolver := &trafficWriter{db: tx}
+			resolved, err := resolver.resolveUserDeltas(users, now)
+			if err != nil {
+				return err
+			}
+			if err := writeUserTrafficBucketsInTx(tx, resolved); err != nil {
+				return err
+			}
 		}
-		if err := writeUserTrafficBuckets(tx, resolved); err != nil {
-			return err
-		}
-		if err := tx.Model(&model.Server{}).Where("id = ?", serverID).Updates(map[string]any{
-			"traffic_upload":   gorm.Expr("traffic_upload + ?", upload),
-			"traffic_download": gorm.Expr("traffic_download + ?", download),
-		}).Error; err != nil {
+		live["traffic_upload"] = gorm.Expr("traffic_upload + ?", upload)
+		live["traffic_download"] = gorm.Expr("traffic_download + ?", download)
+		if err := updateServer(); err != nil {
 			return err
 		}
 		return tx.Model(&cursor).Update("sequence", report.Sequence).Error

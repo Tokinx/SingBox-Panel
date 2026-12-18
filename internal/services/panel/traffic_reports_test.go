@@ -1,8 +1,13 @@
 package panel
 
 import (
+	"context"
+	"strings"
 	"testing"
-	"time"
+"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/tokinx/singbox-panel/internal/domain/model"
 	"github.com/tokinx/singbox-panel/internal/domain/protocol"
@@ -125,5 +130,53 @@ func TestTrafficReportContinuesAfterRestoringAnOlderCursor(t *testing.T) {
 	}
 	if cursor.Sequence != 10 {
 		t.Fatalf("receipt did not advance: %d", cursor.Sequence)
+	}
+}
+
+type trafficSQL struct {
+	logger.Interface
+	statements []string
+}
+
+func (c *trafficSQL) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
+	q, _ := sql()
+	c.statements = append(c.statements, q)
+}
+func TestTrafficSQLBudget(t *testing.T) {
+	f := newUserTrafficFixture(t, model.ConfigModeManaged)
+	now := time.Now().UTC().Truncate(time.Minute)
+	counter := &trafficSQL{Interface: f.db.Logger}
+	db := f.db.Session(&gorm.Session{Logger: counter})
+	snap := timestampedFixtureReport(f, now)
+	report := snap.Report
+	report.Buckets = report.Buckets[:1]
+	bucket := &report.Buckets[0]
+	ports, users := bucket.Ports, bucket.Users
+	bucket.Ports, bucket.Users = nil, nil
+	for _, name := range []string{"node", "live", "inbound", "user"} {
+		switch name {
+		case "live":
+			snap.Report = nil
+		case "inbound":
+			snap.Report = report
+			report.Sequence++
+			bucket.Ports = ports
+		case "user":
+			report.Sequence++
+			bucket.Users = users
+		}
+		counter.statements = nil
+		if err := recordTimestampedTraffic(db, f.server.ID, snap, now); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(name, len(counter.statements))
+		if name == "node" && len(counter.statements) > 7 || name == "live" && len(counter.statements) != 2 {
+			t.Errorf("%s SQL count %d", name, len(counter.statements))
+		}
+		for _, q := range counter.statements {
+			if strings.Contains(q, "port_forwards") || strings.Contains(q, "SAVEPOINT") {
+				t.Errorf("unexpected SQL for %s: %s", name, q)
+			}
+		}
 	}
 }

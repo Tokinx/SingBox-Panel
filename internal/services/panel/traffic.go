@@ -410,6 +410,15 @@ func accumulateHourlyTraffic(hourlyByKey map[trafficBucketKey]trafficBucketValue
 
 // writeTrafficBuckets upserts minute buckets and their hourly rollups.
 func writeTrafficBuckets(db *gorm.DB, deltas []trafficBucketDelta) error {
+	if len(deltas) == 0 {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error { return writeTrafficBucketsInTx(tx, deltas) })
+}
+func writeTrafficBucketsInTx(tx *gorm.DB, deltas []trafficBucketDelta) error {
+	// CreateInBatches may otherwise start a nested transaction above 200 rows.
+	tx = tx.Session(&gorm.Session{SkipDefaultTransaction: true})
+
 	minute := make([]model.TrafficRecord, 0, len(deltas))
 	hourlyByKey := map[trafficBucketKey]trafficBucketValue{}
 	fwdMinute := make([]model.TrafficForwardRecord, 0)
@@ -474,29 +483,27 @@ func writeTrafficBuckets(db *gorm.DB, deltas []trafficBucketDelta) error {
 		return trafficRowLess(fwdHourly[i].ServerID, fwdHourly[i].ForwardID, fwdHourly[i].Bucket, fwdHourly[j].ServerID, fwdHourly[j].ForwardID, fwdHourly[j].Bucket)
 	})
 
-	return db.Transaction(func(tx *gorm.DB) error {
-		if len(minute) > 0 {
-			if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_records", false)}).
-				CreateInBatches(&minute, 200).Error; err != nil {
-				return fmt.Errorf("upsert minute buckets: %w", err)
-			}
-			if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_hourly", true)}).
-				CreateInBatches(&hourly, 200).Error; err != nil {
-				return fmt.Errorf("upsert hourly buckets: %w", err)
-			}
+	if len(minute) > 0 {
+		if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_records", false)}).
+			CreateInBatches(&minute, 200).Error; err != nil {
+			return fmt.Errorf("upsert minute buckets: %w", err)
 		}
-		if len(fwdMinute) > 0 {
-			if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_forward_records", false)}).
-				CreateInBatches(&fwdMinute, 200).Error; err != nil {
-				return fmt.Errorf("upsert forward minute buckets: %w", err)
-			}
-			if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_forward_hourly", true)}).
-				CreateInBatches(&fwdHourly, 200).Error; err != nil {
-				return fmt.Errorf("upsert forward hourly buckets: %w", err)
-			}
+		if err := tx.Clauses(clause.OnConflict{Columns: trafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_hourly", true)}).
+			CreateInBatches(&hourly, 200).Error; err != nil {
+			return fmt.Errorf("upsert hourly buckets: %w", err)
 		}
-		return nil
-	})
+	}
+	if len(fwdMinute) > 0 {
+		if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_forward_records", false)}).
+			CreateInBatches(&fwdMinute, 200).Error; err != nil {
+			return fmt.Errorf("upsert forward minute buckets: %w", err)
+		}
+		if err := tx.Clauses(clause.OnConflict{Columns: forwardTrafficConflictColumns, DoUpdates: trafficUpsertSet("traffic_forward_hourly", true)}).
+			CreateInBatches(&fwdHourly, 200).Error; err != nil {
+			return fmt.Errorf("upsert forward hourly buckets: %w", err)
+		}
+	}
+	return nil
 }
 
 func trafficRowLess(aServer, aInbound uint, aBucket time.Time, bServer, bInbound uint, bBucket time.Time) bool {

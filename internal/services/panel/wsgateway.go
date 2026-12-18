@@ -2,6 +2,7 @@ package panel
 
 import (
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -118,7 +119,7 @@ func (a *App) handleAgentWS(c *gin.Context) {
 		return
 	}
 
-	conn, err := agentUpgrader.Upgrade(c.Writer, c.Request, nil)
+	conn, err := agentUpgrader.Upgrade(c.Writer, c.Request, http.Header{"X-SingBox-Panel-Server-ID": {strconv.FormatUint(uint64(srv.ID), 10)}})
 	if err != nil {
 		return // Upgrade already wrote the error response
 	}
