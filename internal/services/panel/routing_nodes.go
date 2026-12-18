@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -272,22 +273,40 @@ func buildRoutingNodeOutbounds(db *gorm.DB, sourceID uint, tags map[string]bool)
 		if err := db.First(&row, id).Error; err != nil {
 			return nil, fmt.Errorf("路由节点 %q 不存在: %w", tag, err)
 		}
-		if !row.Enabled || row.HiddenBySubscriptionRule {
-			return nil, fmt.Errorf("路由节点 %q 已停用或被过滤", tag)
-		}
-		n, ok := (&App{}).customNodeToNode(&row)
-		if !ok {
-			return nil, fmt.Errorf("路由节点 %q 参数无法解析", tag)
-		}
-		client := n.clientNode()
-		client.Name = tag
-		raw, err := singbox.BuildClientOutbound(client)
+		raw, err := routingNodeOutbound(&row, tag)
 		if err != nil {
-			return nil, fmt.Errorf("路由节点 %q: %w", tag, err)
+			return nil, err
 		}
 		out = append(out, raw)
 	}
 	return out, nil
+}
+
+func routingNodeOutbound(row *model.CustomNode, tag string) (json.RawMessage, error) {
+	if !row.Enabled || row.HiddenBySubscriptionRule {
+		return nil, fmt.Errorf("路由节点 %q 已停用或被过滤", tag)
+	}
+	n, ok := (&App{}).customNodeToNode(row)
+	if !ok {
+		return nil, fmt.Errorf("路由节点 %q 参数无法解析", tag)
+	}
+	client := n.clientNode()
+	client.Name = tag
+	raw, err := singbox.BuildClientOutbound(client)
+	if err != nil {
+		return nil, fmt.Errorf("路由节点 %q: %w", tag, err)
+	}
+
+	return raw, nil
+}
+
+// Compare the same tagged outbound sent to the agent. A link may change
+// spelling or fragment without changing the connection.
+func routingNodeChanged(current, want *model.CustomNode) bool {
+	tag := routingNodeTag(current.ID)
+	before, _ := routingNodeOutbound(current, tag)
+	after, _ := routingNodeOutbound(want, tag)
+	return !bytes.Equal(before, after)
 }
 
 // appendRoutingNodeOutbounds preserves the complete client outbound JSON,

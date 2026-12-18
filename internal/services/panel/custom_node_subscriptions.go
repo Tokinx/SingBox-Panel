@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -297,18 +298,33 @@ func (m *customNodeSubscriptionManager) syncWithOptions(ctx context.Context, id 
 		// only part of a source must not gain its newly added nodes.  Hidden
 		// rows are intentionally excluded because rule changes can temporarily
 		// hide an otherwise independently assigned node.
-		audience, inheritAudience, err := subscriptionNewNodeAudience(tx, existing)
-		if err != nil {
-			return err
-		}
+		var audience customNodeAudience
+		var inheritAudience bool
 		byKey := make(map[string]*model.CustomNode, len(existing))
 		for i := range existing {
 			byKey[existing[i].SubscriptionKey] = &existing[i]
 		}
+		// Derive grants from the pre-sync snapshot before Updates can
+		// change visibility on an existing row.
+		for _, key := range matchedOrder {
+			if byKey[key] == nil {
+				audience, inheritAudience, err = subscriptionNewNodeAudience(tx, existing)
+				if err != nil {
+					return err
+				}
+				break
+			}
+		}
 		for _, key := range matchedOrder {
 			want := matchedDesired[key]
 			if current := byKey[key]; current != nil {
-				if want.HiddenBySubscriptionRule || !source.Enabled || !current.UserEnabled {
+				want.Enabled = source.Enabled && current.UserEnabled
+				delete(byKey, key)
+				updates := subscriptionNodeUpdates(current, &want)
+				if len(updates) == 0 {
+					continue
+				}
+				if want.HiddenBySubscriptionRule || !want.Enabled {
 					referenced, err := routingNodeReferenced(tx, current.ID)
 					if err != nil {
 						return err
@@ -317,22 +333,16 @@ func (m *customNodeSubscriptionManager) syncWithOptions(ctx context.Context, id 
 						// Keep the last usable connection when a provider filter removes a route target.
 						result.Retained++
 						partial = true
-						delete(byKey, key)
 						continue
 					}
 				}
-				changedIDs = append(changedIDs, current.ID)
-				updates := map[string]any{
-					"name": want.Name, "source_name": want.SourceName, "group": want.Group, "link": want.Link,
-					"protocol": want.Protocol, "address": want.Address, "port": want.Port,
-					"params": want.Params, "enabled": source.Enabled && current.UserEnabled, "sort_order": want.SortOrder,
-					"hidden_by_subscription_rule": want.HiddenBySubscriptionRule,
+				if routingNodeChanged(current, &want) {
+					changedIDs = append(changedIDs, current.ID)
 				}
 				if err := tx.Model(current).Updates(updates).Error; err != nil {
 					return err
 				}
 				result.Updated++
-				delete(byKey, key)
 				continue
 			}
 			if inheritAudience {
@@ -403,6 +413,45 @@ func (m *customNodeSubscriptionManager) syncWithOptions(ctx context.Context, id 
 		m.onChanged(changedIDs)
 	}
 	return result, nil
+}
+
+// Only sync provider-owned columns. Preserve local audience and UserEnabled.
+func subscriptionNodeUpdates(current, want *model.CustomNode) map[string]any {
+	updates := map[string]any{}
+	if current.Name != want.Name {
+		updates["name"] = want.Name
+	}
+	if current.SourceName != want.SourceName {
+		updates["source_name"] = want.SourceName
+	}
+	if current.Group != want.Group {
+		updates["group"] = want.Group
+	}
+	if current.Link != want.Link {
+		updates["link"] = want.Link
+	}
+	if current.Protocol != want.Protocol {
+		updates["protocol"] = want.Protocol
+	}
+	if current.Address != want.Address {
+		updates["address"] = want.Address
+	}
+	if current.Port != want.Port {
+		updates["port"] = want.Port
+	}
+	if current.Enabled != want.Enabled {
+		updates["enabled"] = want.Enabled
+	}
+	if current.SortOrder != want.SortOrder {
+		updates["sort_order"] = want.SortOrder
+	}
+	if current.HiddenBySubscriptionRule != want.HiddenBySubscriptionRule {
+		updates["hidden_by_subscription_rule"] = want.HiddenBySubscriptionRule
+	}
+	if !bytes.Equal(current.Params, want.Params) {
+		updates["params"] = want.Params
+	}
+	return updates
 }
 
 // customNodeAudience is the assignment portion of a CustomNode.  Keeping it

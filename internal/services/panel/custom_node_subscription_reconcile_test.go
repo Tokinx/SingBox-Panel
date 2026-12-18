@@ -210,7 +210,7 @@ func TestSubscriptionSyncCleansAccumulatedRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantDeleted := 52 * (1 - round)
-		if result.Updated != 28 || result.Created != 0 || result.Deleted != wantDeleted || result.Total != 29 || len(f.nodes(t)) != 29 {
+		if result.Updated != 0 || result.Created != 0 || result.Deleted != wantDeleted || result.Total != 29 || len(f.nodes(t)) != 29 {
 			t.Fatalf("round %d did not converge 81 accumulated rows to 29: %+v", round, result)
 		}
 		var retained model.CustomNode
@@ -357,7 +357,7 @@ func TestSubscriptionSyncNamedURIFailures(t *testing.T) {
 				if err != nil {
 					t.Fatalf("31 named URI entries should partially sync: %v", err)
 				}
-				if result.Created != 1-round || result.Updated != 16+round || result.Deleted != 1-round || result.Total != 31 || result.Skipped != 14 {
+				if result.Created != 1-round || result.Updated != 16*(1-round) || result.Deleted != 1-round || result.Total != 31 || result.Skipped != 14 {
 					t.Fatalf("round %d URI reconciliation = %+v", round, result)
 				}
 				rows := f.nodes(t)
