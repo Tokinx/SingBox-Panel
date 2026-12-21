@@ -1323,6 +1323,22 @@ func parseSurgeSubscription(raw []byte) (SubscriptionParseResult, error) {
 			}
 		}
 		typ := normalizeProtocol(getString(m, "type"))
+		if typ == "vless" {
+			_, hasKey := lookupMapValue(m, "reality-public-key")
+			_, hasID := lookupMapValue(m, "reality-short-id")
+			if hasKey || hasID {
+				enc := getString(m, "encryption")
+				if getBool(m, "ws") || getBool(m, "grpc") || getBool(m, "xhttp") ||
+					getString(m, "reality-mldsa65-verify") != "" || (enc != "" && enc != "none") {
+					result.Skipped = append(result.Skipped, ImportIssue{Input: name, SourceName: name, Error: "不支持此 VLESS REALITY 传输或加密配置"})
+					continue
+				}
+				m["reality-opts"] = map[string]any{
+					"public-key": getString(m, "reality-public-key"),
+					"short-id":   getString(m, "reality-short-id"),
+				}
+			}
+		}
 		if typ == "socks" || typ == "http" {
 			if x, ok := m["username"]; ok {
 				m["username"] = x

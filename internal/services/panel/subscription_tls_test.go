@@ -95,7 +95,7 @@ func TestSubscriptionTLSParameterMatrix(t *testing.T) {
 			// --- Surge ---
 			line := surgeProxy(n, typ)
 			if line == "" {
-				// Surge can't express vless; the other TLS protocols must render.
+				// This VLESS fixture lacks REALITY; the other TLS protocols must render.
 				if typ != "vless" {
 					t.Errorf("Surge %s 未渲染: %q", typ, line)
 				}
@@ -134,5 +134,35 @@ func TestSubscriptionALPNFollowsConfig(t *testing.T) {
 		if strings.Contains(line, "alpn=") {
 			t.Errorf("%s Surge 未配置 alpn 却输出: %s", typ, line)
 		}
+	}
+}
+
+func TestSurgeVLESSReality(t *testing.T) {
+	n := tlsNode(t, "vless", nil)
+	const key = "dwrjY6KiAMPxKdlF7T4AWFXXBtsxeHCXtBQYeCOdZV4"
+	n.settings.TLS.Reality = singbox.RealitySettings{Enabled: true, PublicKey: key, ShortID: []string{"0123", "abcd"}}
+	n.settings.Flow = "xtls-rprx-vision"
+	line := surgeProxy(n, "edge")
+	want := "edge = vless, 1.2.3.4, 443, username=" + n.user.UUID + ", flow=xtls-rprx-vision, sni=cdn.example.com, reality-public-key=" + key + ", reality-short-id=0123"
+	if line != want {
+		t.Fatalf("got %q, want %q", line, want)
+	}
+	got, err := singbox.ParseSubscription([]byte(line + "\n" + line + ", grpc=true\nbad = vless, host, 443, username=user, reality-short-id=ab"))
+	if err != nil || len(got.Nodes) != 1 || len(got.Skipped) != 2 {
+		t.Fatalf("%+v: %v", got, err)
+	}
+	p := got.Nodes[0].Params
+	if p["tls"] != "reality" || p["pbk"] != key || p["sid"] != "0123" || p["flow"] != n.settings.Flow || p["sni"] != "cdn.example.com" || p["uuid"] != n.user.UUID {
+		t.Fatal(p)
+	}
+	n.settings.Flow = ""
+	n.settings.TLS.Reality.ShortID = nil
+	n.settings.Transport.Type = "tcp"
+	if line := surgeProxy(n, "edge"); line == "" || strings.Contains(line, "flow=") || strings.Contains(line, "short-id=") {
+		t.Fatal(line)
+	}
+	n.settings.Transport.Type = "ws"
+	if line := surgeProxy(n, "edge"); line != "" {
+		t.Fatal(line)
 	}
 }

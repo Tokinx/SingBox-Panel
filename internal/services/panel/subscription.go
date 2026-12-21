@@ -2149,6 +2149,26 @@ func surgeProxyUnchecked(n node, name string) string {
 			name, n.server, n.port, surgeValue(u.Password), surgeValue(sni), st.TLS.ClientInsecure())
 		line += surgeALPN(st.TLS.ALPN)
 		return fmt.Sprintf("%s, udp-relay=%t", line, n.udpEnabled())
+	case "vless":
+		r := st.TLS.Reality
+		if !r.Enabled || (st.Transport.Type != "" && st.Transport.Type != "tcp") ||
+			u.UUID == "" || sni == "" || strings.TrimSpace(r.PublicKey) == "" {
+			return ""
+		}
+		sid := firstOf(r.ShortID)
+		if strings.ContainsAny(r.PublicKey+sid, `", `) || (st.Flow != "" && st.Flow != "xtls-rprx-vision" && st.Flow != "xtls-rprx-vision-udp443") {
+			return ""
+		}
+		line := fmt.Sprintf("%s = vless, %s, %d, username=%s", name, n.server, n.port, surgeValue(u.UUID))
+		if st.Flow != "" {
+			line += ", flow=" + st.Flow
+		}
+		// Surge enables REALITY from the public key and uses XUDP by default.
+		line += ", sni=" + surgeValue(sni) + ", reality-public-key=" + r.PublicKey
+		if sid != "" {
+			line += ", reality-short-id=" + sid
+		}
+		return line + surgeALPN(st.TLS.ALPN)
 	case "vmess":
 		if st.TLS.Reality.Enabled {
 			return ""
@@ -2211,7 +2231,7 @@ func surgeProxyUnchecked(n node, name string) string {
 			line += ", skip-cert-verify=true"
 		}
 		return line
-	default: // vless and anything Surge can't express
+	default:
 		return ""
 	}
 }
