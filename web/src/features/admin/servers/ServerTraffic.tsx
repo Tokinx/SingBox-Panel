@@ -1,11 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type TouchEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type TouchEvent } from 'react'
 import { Grid, Segmented, Select, message } from '../../../ui'
 import { errMsg, getServerTraffic, isCanceledRequest } from '../../../api'
 import type { Server, TrafficBytes, TrafficPoint, TrafficRange, TrafficSeries } from '../../../types'
 import { formatBytes, formatDuration } from '../../../util'
 import { useServerLive } from '../../../realtime/adminLive'
 import type { SSEMessage } from '../../../useSSE'
-import { Stats } from '../../../ui/Page'
+import { ArrowDown, ArrowUp } from 'lucide-react'
 import '../../../styles/traffic-logs.css'
 
 function rate(n: number): string {
@@ -74,15 +74,17 @@ export function ProtocolTag({ type }: { type: string }) {
   return <span className="ui-tag">{PROTOCOL_LABELS[protocol] || type}</span>
 }
 
-function TrafficLegend({ variant = 'line' }: { variant?: 'line' | 'bar' }) {
+function TrafficLegend({ variant = 'line', usage }: { variant?: 'line' | 'bar'; usage?: TrafficBytes }) {
   return (
     <div className={variant === 'bar' ? 'tr-legend tr-legend-bar' : 'tr-legend'}>
       {TRAFFIC_SERIES.map((item) => (
         <span key={item.key}>
           <i className={item.legendClass} aria-hidden="true" />
           {item.label}
+          {usage && <b>{formatBytes(usage[item.key])}</b>}
         </span>
       ))}
+      {usage && <span className="tr-period">合计 <b>{formatBytes(usage.download + usage.upload)}</b></span>}
     </div>
   )
 }
@@ -647,16 +649,37 @@ const RANGE_OPTIONS: { label: string; value: TrafficRange }[] = [
   { label: '30 天', value: '30d' },
 ]
 
-function usageItem(label: string, bytes?: TrafficBytes) {
-  return {
-    label,
-    value: bytes ? formatBytes(bytes.upload + bytes.download) : '—',
-    hint: bytes ? `↓ ${formatBytes(bytes.download)} · ↑ ${formatBytes(bytes.upload)}` : '暂无采样',
-  }
+function UsageColumn({ label, bytes, children }: { label: string; bytes?: TrafficBytes; children: ReactNode }) {
+  const sum = bytes ? bytes.download + bytes.upload : 0
+  return <div className="tr-source">
+    <h4>{label}</h4>
+    <strong>{bytes ? formatBytes(sum) : '—'}</strong>
+    <div className="tr-split" aria-hidden="true">
+      {bytes && sum > 0 && <>
+        <i style={{ flexGrow: bytes.download / sum }} />
+        <i style={{ flexGrow: bytes.upload / sum }} />
+      </>}
+    </div>
+    <div className="tr-direction"><span><ArrowDown />下载</span>{bytes ? formatBytes(bytes.download) : '—'}</div>
+    <div className="tr-direction"><span><ArrowUp />上传</span>{bytes ? formatBytes(bytes.upload) : '—'}</div>
+    <div className="tr-rates" role="group" aria-label={`${label} 实时速率`}>{children}</div>
+  </div>
 }
 
-function capacity(used: number, total: number) {
-  return total ? `${Math.round(used / total * 100)}%` : '—'
+function ResourceRow({ label, percent, detail }: { label: string; percent?: number; detail: string }) {
+  return <div className="tr-resource">
+    <span>{label}</span>
+    <div aria-hidden="true">{percent != null && <i style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />}</div>
+    <b>{percent == null ? '—' : `${label === 'CPU' ? percent.toFixed(1) : Math.round(percent)}%`}</b>
+    <small>{detail}</small>
+  </div>
+}
+
+function storage(used = 0, total = 0) {
+  return {
+    percent: total ? used / total * 100 : undefined,
+    detail: total ? `${formatBytes(used)} / ${formatBytes(total)}` : '—',
+  }
 }
 
 // ServerTraffic renders the overview metrics and traffic trend charts for one
@@ -728,56 +751,53 @@ export default function ServerTraffic({
   }, [])
 
   const available = !!data && (!!data.available || !!data.updated_at)
-  const total = (value: number) => (available ? formatBytes(value) : '—')
   const host = data?.host
   const metrics = host ?? (server?.online ? server : undefined)
   const cycle = data?.cycle
 
   return (
     <div className="tr-overview">
-      {cycle && <>
-        <div className="tr-cycle">
-          <strong>本期流量</strong>
-          <span>{cycle.start.slice(0, 10)} 起 · 下次重置 {cycle.next.slice(0, 10)} 00:00 UTC</span>
-        </div>
-        <Stats items={[
-          usageItem('整机网卡', cycle.host),
-          usageItem('sing-box', cycle.proxy),
-          {
-            label: '网卡速率',
-            value: host?.rate ? `↓ ${rate(host.rate.download)}` : '—',
-            hint: host?.rate ? `↑ ${rate(host.rate.upload)}` : undefined,
-          },
-          { label: '运行时间', value: formatDuration(metrics?.uptime ?? 0), hint: server?.arch },
-        ]} />
-      </>}
-      <Stats
-        items={[
-          {
-            label: 'sing-box 实时速率',
-            value: <LiveRateValue store={rateStore} part="download" />,
-            hint: <LiveRateValue store={rateStore} part="upload" />,
-          },
-          {
-            label: 'sing-box 区间流量',
-            value: total((data?.upload ?? 0) + (data?.download ?? 0)),
-            hint: available ? `↓ ${formatBytes(data?.download ?? 0)} · ↑ ${formatBytes(data?.upload ?? 0)}` : undefined,
-          },
-          { label: '负载', value: metrics?.load1?.toFixed(2) ?? '—', hint: host ? `CPU ${host.cpu_percent == null ? '—' : host.cpu_percent.toFixed(1) + '%'} · ${host.cores} 核` : undefined },
-          {
-            label: '内存',
-            value: metrics ? capacity(metrics.mem_used, metrics.mem_total) : '—',
-            hint: metrics?.mem_total ? `${formatBytes(metrics.mem_used)} / ${formatBytes(metrics.mem_total)}` : undefined,
-          },
-        ]}
-      />
-
-      {host && <div className="tr-host">
-        <span>根分区 <b>{capacity(host.disk_used, host.disk_total)}</b> {host.disk_total > 0 && `(${formatBytes(host.disk_used)} / ${formatBytes(host.disk_total)})`}</span>
-        <span>Swap <b>{host.swap_total ? capacity(host.swap_used, host.swap_total) : '未启用'}</b></span>
-        <span>TCP / UDP 套接字 <b>{host.tcp ?? '—'} / {host.udp ?? '—'}</b></span>
-        <span>采样于 {new Date(host.sample_at).toLocaleTimeString()}</span>
-      </div>}
+      <div className="tr-grid tr-summary">
+        <section className="ui-card tr-summary-panel">
+          <header>
+            <h3>本期流量</h3>
+            {cycle && <div>
+              <span>{cycle.start.slice(0, 10)} 起</span>
+              <span>下次重置 {cycle.next.slice(0, 10)} <time dateTime={cycle.next}>00:00 UTC</time></span>
+            </div>}
+          </header>
+          <div className="tr-sources">
+            <UsageColumn label="整机网卡" bytes={cycle?.host}>
+              <b>{host?.rate ? `↓ ${rate(host.rate.download)}` : '—'}</b>
+              <b>{host?.rate ? `↑ ${rate(host.rate.upload)}` : '—'}</b>
+            </UsageColumn>
+            <UsageColumn label="sing-box" bytes={cycle?.proxy}>
+              <b><LiveRateValue store={rateStore} part="download" /></b>
+              <b><LiveRateValue store={rateStore} part="upload" /></b>
+            </UsageColumn>
+          </div>
+        </section>
+        <section className="ui-card tr-summary-panel">
+          <header>
+            <h3>服务器资源</h3>
+            <div>
+              {server?.arch && <span>{server.arch}</span>}
+              <span>{metrics?.uptime ? `已运行 ${formatDuration(metrics.uptime)}` : '运行时间 —'}</span>
+            </div>
+          </header>
+          <div className="tr-resources">
+            <ResourceRow label="CPU" percent={host?.cpu_percent} detail={host?.cores ? `${host.cores} 核` : '—'} />
+            <ResourceRow label="内存" {...storage(metrics?.mem_used, metrics?.mem_total)} />
+            <ResourceRow label="根分区" {...storage(host?.disk_used, host?.disk_total)} />
+            <ResourceRow label="Swap" {...(host?.swap_total === 0 ? { detail: '未启用' } : storage(host?.swap_used, host?.swap_total))} />
+          </div>
+          <footer>
+            <span>负载 <b>{metrics?.load1?.toFixed(2) ?? '—'}</b></span>
+            {host && <span>TCP / UDP <b>{host.tcp ?? '—'} / {host.udp ?? '—'}</b></span>}
+            {host && <span>采样于 {new Date(host.sample_at).toLocaleTimeString('zh-CN', { hour12: false })}</span>}
+          </footer>
+        </section>
+      </div>
       <div className="tr-grid">
         <LiveChart key={serverId} serverId={serverId} rateStore={rateStore} />
         <section className="ui-card tr-panel">
@@ -794,7 +814,7 @@ export default function ServerTraffic({
               )}
             </div>
           </header>
-          <TrafficLegend variant="bar" />
+          <TrafficLegend variant="bar" usage={available && data ? data : undefined} />
           {data && !available ? (
             <div className="tr-chart-empty tr-unavailable">
               <strong>暂未采集到流量</strong>

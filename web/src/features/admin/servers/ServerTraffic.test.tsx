@@ -55,7 +55,7 @@ function advance(milliseconds: number) {
 }
 
 function expectRates(active: boolean) {
-  const card = screen.getByText('sing-box 实时速率').parentElement!
+  const card = screen.getByRole('group', { name: 'sing-box 实时速率' })
   expect(within(card).getByText(active ? '↓ 1.00 KB/s' : '↓ 0 B/s')).toBeTruthy()
   expect(within(card).getByText(active ? '↑ 512 B/s' : '↑ 0 B/s')).toBeTruthy()
 }
@@ -162,12 +162,14 @@ describe('live traffic freshness', () => {
     expect(screen.getByText(/下次重置 2026-10-31/)).toBeTruthy()
     expect(within(screen.getByText('整机网卡').parentElement!).getByText('5.00 KB')).toBeTruthy()
     expect(within(screen.getByText('sing-box').parentElement!).getByText('4.00 KB')).toBeTruthy()
-    expect(screen.getByText('CPU 21.0% · 2 核')).toBeTruthy()
+    expect(within(screen.getByText('CPU').parentElement!).getByText('21.0%')).toBeTruthy()
+    expect(screen.getByText('2 核')).toBeTruthy()
     expect(screen.getByText('25%')).toBeTruthy()
-    const periodCard = screen.getByText('sing-box 区间流量').parentElement!
+    const periodCard = screen.getByText('合计').parentElement!
     expect(within(periodCard).getByText('3.00 KB')).toBeTruthy()
-    expect(within(periodCard).getByText('↓ 2.00 KB · ↑ 1.00 KB')).toBeTruthy()
-    expect(within(screen.getByText('负载').parentElement!).getByText('0.42')).toBeTruthy()
+    expect(within(periodCard).getByText('2.00 KB')).toBeTruthy()
+    expect(within(periodCard).getByText('1.00 KB')).toBeTruthy()
+    expect(within(screen.getByText('负载')).getByText('0.42')).toBeTruthy()
     const memCard = screen.getByText('内存').parentElement!
     expect(within(memCard).getByText('50%')).toBeTruthy()
     expect(within(memCard).getByText('512.00 MB / 1.00 GB')).toBeTruthy()
