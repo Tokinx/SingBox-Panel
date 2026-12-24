@@ -16,7 +16,7 @@ func seedSummary(t *testing.T) *App {
 	db := testDB(t)
 	for i := 1; i <= 50; i++ {
 		name := fmt.Sprintf("node-%d", i)
-		s := model.Server{Name: name, AgentToken: name, Address: name + ".example.org", TrafficUploadRate: 100}
+		s := model.Server{Name: name, AgentToken: name, Address: name + ".example.org", ExpiresOn: "2028-02-29", TrafficUploadRate: 100}
 		for j := 0; j < 10; j++ {
 			s.Inbounds = append(s.Inbounds, model.Inbound{Tag: fmt.Sprint(j), Type: "vless", Settings: model.JSONText(`{"test":true}`)})
 		}
@@ -63,7 +63,7 @@ func TestServersSummaryBudget(t *testing.T) {
 			}
 			continue
 		}
-		if counter.queries != 3 || w.Body.Len() > 30000 || len(out.Servers[0]) != 24 || out.Users != 2 || out.Servers[0]["traffic_upload_rate"] != float64(0) {
+		if counter.queries != 3 || w.Body.Len() > 30000 || len(out.Servers[0]) != 25 || out.Servers[0]["expires_on"] != "2028-02-29" || out.Users != 2 || out.Servers[0]["traffic_upload_rate"] != float64(0) {
 			t.Fatal(out.Users, out.Servers[0])
 		}
 	}
