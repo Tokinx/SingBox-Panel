@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type TouchEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react'
 import { Grid, Segmented, Select, message } from '../../../ui'
 import { errMsg, getServerTraffic, isCanceledRequest } from '../../../api'
 import type { Server, TrafficBytes, TrafficPoint, TrafficRange, TrafficSeries } from '../../../types'
@@ -543,37 +543,9 @@ export const TrafficTrend = memo(function TrafficTrend({
   )
 })
 
-type LiveRate = { upload: number; download: number; connected: boolean }
-
-// Tiny external store so the headline rate cell can follow LiveChart's SSE
-// samples without re-rendering the history chart or the port table.
-function createLiveRateStore() {
-  let value: LiveRate = { upload: 0, download: 0, connected: false }
-  const listeners = new Set<() => void>()
-  return {
-    get: () => value,
-    set: (next: LiveRate) => {
-      if (next.upload === value.upload && next.download === value.download && next.connected === value.connected) return
-      value = next
-      listeners.forEach((listener) => listener())
-    },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-  }
-}
-type LiveRateStore = ReturnType<typeof createLiveRateStore>
-
-function LiveRateValue({ store, part }: { store: LiveRateStore; part: 'download' | 'upload' }) {
-  const live = useSyncExternalStore(store.subscribe, store.get, store.get)
-  if (part === 'upload') return <>{live.connected ? `↑ ${rate(live.upload)}` : '连接中…'}</>
-  return <>↓ {rate(live.download)}</>
-}
-
 // LiveChart owns its traffic subscription and rolling window so a 3s traffic
 // sample only re-renders this panel, never the historical chart or port table.
-const LiveChart = memo(function LiveChart({ serverId, rateStore }: { serverId: number; rateStore: LiveRateStore }) {
+const LiveChart = memo(function LiveChart({ serverId }: { serverId: number }) {
   const [livePoints, setLivePoints] = useState<TrafficPoint[]>([])
   const [sample, setSample] = useState<{ point: TrafficPoint; sampledAt: number } | null>(null)
   const [clock, setClock] = useState(() => performance.now())
@@ -593,7 +565,9 @@ const LiveChart = memo(function LiveChart({ serverId, rateStore }: { serverId: n
     }
     // The panel's age includes backlog/queue time. Local elapsed time uses a
     // monotonic clock, independent of the browser's wall clock or timezone.
-    setSample({ point, sampledAt: performance.now() - age })
+    const receivedAt = performance.now()
+    setClock(receivedAt)
+    setSample({ point, sampledAt: receivedAt - age })
     setLivePoints((prev) => {
       const next = prev.length >= 100 ? prev.slice(prev.length - 99) : prev.slice()
       next.push(point)
@@ -608,12 +582,11 @@ const LiveChart = memo(function LiveChart({ serverId, rateStore }: { serverId: n
     return () => clearInterval(timer)
   }, [])
 
+  // SSE heartbeats only prove the browser can reach the panel. Old backlog
+  // or a stalled Agent must not keep a nonzero current speed alive.
+  const elapsed = sample ? Math.max(0, clock - sample.sampledAt) : 0
+  const fresh = connected && sample && elapsed < 15_000
   useEffect(() => {
-    // SSE heartbeats only prove the browser can reach the panel. Old backlog
-    // or a stalled Agent must not keep a nonzero current speed alive.
-    const elapsed = sample ? Math.max(0, Math.max(clock, performance.now()) - sample.sampledAt) : 0
-    const fresh = connected && sample && elapsed < 15_000
-    rateStore.set({ upload: fresh ? sample.point.upload_rate : 0, download: fresh ? sample.point.download_rate : 0, connected })
     if (sample && !fresh) {
       setLivePoints((points) => {
         const last = points[points.length - 1]
@@ -628,14 +601,18 @@ const LiveChart = memo(function LiveChart({ serverId, rateStore }: { serverId: n
         }]
       })
     }
-  }, [clock, connected, sample, rateStore])
+  }, [elapsed, fresh, sample])
 
   return (
     <section className="ui-card tr-panel">
       <header className="tr-panel-head">
-        <h3>实时速度</h3>
+        <h3>sing-box 实时速度</h3>
         <TrafficLegend />
       </header>
+      <div className="tr-proxy-rate" role="group" aria-label="sing-box 实时速率">
+        <b>↓ {rate(fresh ? sample.point.download_rate : 0)}</b>
+        <b>{connected ? `↑ ${rate(fresh ? sample.point.upload_rate : 0)}` : '连接中…'}</b>
+      </div>
       <TrafficTrend points={livePoints} range="15m" stepSeconds={3} mode="rate" />
     </section>
   )
@@ -649,21 +626,42 @@ const RANGE_OPTIONS: { label: string; value: TrafficRange }[] = [
   { label: '30 天', value: '30d' },
 ]
 
-function UsageColumn({ label, bytes, children }: { label: string; bytes?: TrafficBytes; children: ReactNode }) {
+function HostUsage({ cycle, speed }: { cycle?: TrafficSeries['cycle']; speed?: TrafficBytes }) {
+  const bytes = cycle?.host
   const sum = bytes ? bytes.download + bytes.upload : 0
-  return <div className="tr-source">
-    <h4>{label}</h4>
-    <strong>{bytes ? formatBytes(sum) : '—'}</strong>
-    <div className="tr-split" aria-hidden="true">
-      {bytes && sum > 0 && <>
-        <i style={{ flexGrow: bytes.download / sum }} />
-        <i style={{ flexGrow: bytes.upload / sum }} />
-      </>}
-    </div>
-    <div className="tr-direction"><span><ArrowDown />下载</span>{bytes ? formatBytes(bytes.download) : '—'}</div>
-    <div className="tr-direction"><span><ArrowUp />上传</span>{bytes ? formatBytes(bytes.upload) : '—'}</div>
-    <div className="tr-rates" role="group" aria-label={`${label} 实时速率`}>{children}</div>
-  </div>
+  return (
+    <section className="ui-card tr-summary-panel" aria-label="整机网卡">
+      <header>
+        <h3>整机网卡</h3>
+        {cycle && <span>{cycle.start.slice(0, 10)} 起</span>}
+      </header>
+      <div className="tr-host-usage">
+        <div className="tr-total">
+          <strong>{bytes ? formatBytes(sum) : '—'}</strong>
+          <span>{bytes ? '本期累计' : '暂无网卡数据'}</span>
+        </div>
+        <div className="tr-split" aria-hidden="true">
+          {bytes && sum > 0 && <>
+            <i style={{ flexGrow: bytes.download / sum }} />
+            <i style={{ flexGrow: bytes.upload / sum }} />
+          </>}
+        </div>
+        <div className="tr-directions">
+          {TRAFFIC_SERIES.map(({ key, label }) => (
+            <div key={key}>
+              <span>{key === 'download' ? <ArrowDown /> : <ArrowUp />}{label}</span>
+              <b>{bytes ? formatBytes(bytes[key]) : '—'}</b>
+              <small>{speed ? rate(speed[key]) : '—'}</small>
+            </div>
+          ))}
+        </div>
+      </div>
+      <footer>
+        <span>下次重置</span>
+        {cycle ? <time dateTime={cycle.next}>{cycle.next.slice(0, 10)} 00:00 UTC</time> : '—'}
+      </footer>
+    </section>
+  )
 }
 
 function ResourceRow({ label, percent, detail }: { label: string; percent?: number; detail: string }) {
@@ -705,7 +703,6 @@ export default function ServerTraffic({
   const loadGenerationRef = useRef(0)
   const onDataChangeRef = useRef(onDataChange)
   onDataChangeRef.current = onDataChange
-  const rateStore = useMemo(() => createLiveRateStore(), [])
 
   const updateData = useCallback((next: TrafficSeries | null) => {
     setData(next)
@@ -758,25 +755,7 @@ export default function ServerTraffic({
   return (
     <div className="tr-overview">
       <div className="tr-grid tr-summary">
-        <section className="ui-card tr-summary-panel">
-          <header>
-            <h3>本期流量</h3>
-            {cycle && <div>
-              <span>{cycle.start.slice(0, 10)} 起</span>
-              <span>下次重置 {cycle.next.slice(0, 10)} <time dateTime={cycle.next}>00:00 UTC</time></span>
-            </div>}
-          </header>
-          <div className="tr-sources">
-            <UsageColumn label="整机网卡" bytes={cycle?.host}>
-              <b>{host?.rate ? `↓ ${rate(host.rate.download)}` : '—'}</b>
-              <b>{host?.rate ? `↑ ${rate(host.rate.upload)}` : '—'}</b>
-            </UsageColumn>
-            <UsageColumn label="sing-box" bytes={cycle?.proxy}>
-              <b><LiveRateValue store={rateStore} part="download" /></b>
-              <b><LiveRateValue store={rateStore} part="upload" /></b>
-            </UsageColumn>
-          </div>
-        </section>
+        <HostUsage cycle={cycle} speed={host?.rate} />
         <section className="ui-card tr-summary-panel">
           <header>
             <h3>服务器资源</h3>
@@ -799,11 +778,11 @@ export default function ServerTraffic({
         </section>
       </div>
       <div className="tr-grid">
-        <LiveChart key={serverId} serverId={serverId} rateStore={rateStore} />
+        <LiveChart key={serverId} serverId={serverId} />
         <section className="ui-card tr-panel">
           <header className="tr-panel-head">
             <h3>
-              历史用量
+              sing-box 历史用量
               <span className="tr-panel-note mono">UTC</span>
             </h3>
             <div className="tr-actions">
@@ -827,6 +806,10 @@ export default function ServerTraffic({
           ) : (
             <div className="tr-chart-empty">{loading ? '读取中…' : '暂无数据'}</div>
           )}
+          {cycle?.proxy && <div className="tr-proxy-cycle">
+            <span>本期累计 <b>{formatBytes(cycle.proxy.download + cycle.proxy.upload)}</b></span>
+            <span>↓ {formatBytes(cycle.proxy.download)}　↑ {formatBytes(cycle.proxy.upload)}</span>
+          </div>}
         </section>
       </div>
     </div>

@@ -130,11 +130,25 @@ describe('live traffic freshness', () => {
     expectRates(true)
   })
 
+  it('keeps proxy totals out of the host summary when the agent has no network sample', async () => {
+    vi.mocked(getServerTraffic).mockResolvedValueOnce({
+      available: false, range: '24h', step_seconds: 3600, traffic_reset_day: 1, updated_at: null,
+      upload: 0, download: 0, upload_rate: 0, download_rate: 0, tcp_connections: 0, udp_connections: 0, points: [], ports: [],
+      cycle: { start: '2026-10-01', next: '2026-11-01', proxy: { upload: 1024, download: 1024 } },
+    })
+    render(<ServerTraffic serverId={1} />)
+    await act(async () => {})
+    const network = within(screen.getByRole('region', { name: '整机网卡' }))
+    expect(network.getByText('暂无网卡数据')).toBeTruthy()
+    expect(network.queryByText('2.00 KB')).toBeNull()
+    expect(screen.getByText('2.00 KB')).toBeTruthy()
+  })
+
   it('renders combined server load/memory and period traffic metrics and forwards traffic series to parent', async () => {
     const series = {
       available: true,
       cycle: { start: '2026-09-30T00:00:00Z', next: '2026-10-31T00:00:00Z', host: { upload: 1024, download: 4096 }, proxy: { upload: 1024, download: 3072 } },
-      host: { sample_at: '2026-10-25T10:00:00Z', cpu_percent: 21, cores: 2, load1: 0.42, mem_used: 512 * 1024 * 1024, mem_total: 1024 * 1024 * 1024, uptime: 86400, disk_used: 1, disk_total: 4, swap_used: 0, swap_total: 0, tcp: 8, udp: 3 },
+      host: { rate: { download: 8192, upload: 256 }, sample_at: '2026-10-25T10:00:00Z', cpu_percent: 21, cores: 2, load1: 0.42, mem_used: 512 * 1024 * 1024, mem_total: 1024 * 1024 * 1024, uptime: 86400, disk_used: 1, disk_total: 4, swap_used: 0, swap_total: 0, tcp: 8, udp: 3 },
       range: '24h' as const,
       step_seconds: 3600,
       traffic_reset_day: 1,
@@ -159,9 +173,14 @@ describe('live traffic freshness', () => {
     )
     await act(async () => {})
     expect(onDataChange).toHaveBeenLastCalledWith(series)
-    expect(screen.getByText(/下次重置 2026-10-31/)).toBeTruthy()
-    expect(within(screen.getByText('整机网卡').parentElement!).getByText('5.00 KB')).toBeTruthy()
-    expect(within(screen.getByText('sing-box').parentElement!).getByText('4.00 KB')).toBeTruthy()
+    expect(screen.getByText(/2026-10-31 00:00 UTC/)).toBeTruthy()
+    const network = within(screen.getByRole('region', { name: '整机网卡' }))
+    expect(network.getByText('5.00 KB')).toBeTruthy()
+    expect(network.getByText('8.00 KB/s')).toBeTruthy()
+    expect(network.getByText('256 B/s')).toBeTruthy()
+    expect(network.queryByText(/sing-box/)).toBeNull()
+    const history = screen.getByText('sing-box 历史用量').closest('section')!
+    expect(within(history).getByText('4.00 KB')).toBeTruthy()
     expect(within(screen.getByText('CPU').parentElement!).getByText('21.0%')).toBeTruthy()
     expect(screen.getByText('2 核')).toBeTruthy()
     expect(screen.getByText('25%')).toBeTruthy()
@@ -339,7 +358,7 @@ describe('historical usage stacked bar chart', () => {
     expect(head.nextElementSibling).toBe(legend)
     expect(legend.nextElementSibling).toBe(chartWrap)
     expect(head.querySelector('.tr-legend')).toBeNull()
-    expect(within(head as HTMLElement).getByText('历史用量')).toBeTruthy()
+    expect(within(head as HTMLElement).getByText('sing-box 历史用量')).toBeTruthy()
     expect(within(head as HTMLElement).getByText('UTC')).toBeTruthy()
     expect(within(legend as HTMLElement).getByText('下载')).toBeTruthy()
     expect(within(legend as HTMLElement).getByText('上传')).toBeTruthy()
