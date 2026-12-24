@@ -67,6 +67,7 @@ export interface Server {
   traffic_available?: boolean
   traffic_upload_rate?: number
   traffic_download_rate?: number
+  expires_on?: string
   traffic_reset_day?: number
   config_mode: 'managed' | 'raw' | ''
   agent_url: string
@@ -476,7 +477,7 @@ export interface ClashPreviewResponse {
 }
 
 export type ServerSummary = Pick<Server,
-  'id' | 'name' | 'address' | 'address_v6' | 'ipv6_mode' | 'remark' | 'traffic_reset_day' |
+  'id' | 'name' | 'address' | 'address_v6' | 'ipv6_mode' | 'remark' | 'expires_on' | 'traffic_reset_day' |
   'online' | 'os' | 'public_ip' | 'public_ipv6' | 'agent_version' | 'agent_has_update' |
   'agent_latest_version' | 'singbox_installed' | 'singbox_version' | 'singbox_has_update' |
   'singbox_latest_version' | 'load1' | 'mem_used' | 'mem_total' | 'traffic_available' |

@@ -2,6 +2,14 @@ package panel
 
 import "time"
 
+func expiryDay(value string) int {
+	date, err := time.Parse(time.DateOnly, value)
+	if err != nil || date.Year() == 0 {
+		return 0
+	}
+	return date.Day()
+}
+
 func validTrafficResetDay(day int) bool { return day >= 1 && day <= 31 }
 
 // trafficCycleBounds returns the current monthly [start, nextReset) cycle.

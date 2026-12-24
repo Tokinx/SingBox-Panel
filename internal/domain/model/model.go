@@ -202,6 +202,7 @@ type Server struct {
 	// TrafficQuota is a retained, unused provider-quota column. The panel
 	// measures sing-box traffic, not the host's provider meter.
 	TrafficQuota uint64 `gorm:"not null;default:0" json:"-"`
+	ExpiresOn string `gorm:"size:10" json:"expires_on"` // UTC calendar date, informational only
 	// TrafficResetDay starts each monthly statistics cycle at 00:00 UTC.
 	// Days absent from a month are clamped to that month's final day.
 	TrafficResetDay int `gorm:"not null;default:1" json:"traffic_reset_day"`

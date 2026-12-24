@@ -207,6 +207,7 @@ export function serverFormInitialValues(server?: Server | null) {
     ipv6_mode: server?.ipv6_mode || 'off',
     address_v6: server?.address_v6 ?? '',
     remark: server?.remark ?? '',
+    expires_on: server?.expires_on ?? '',
     traffic_reset_day: server?.traffic_reset_day ?? 1,
   }
 }
@@ -217,6 +218,7 @@ export function normalizeServerFormValues(values: {
   ipv6_mode?: string
   address_v6?: string
   remark?: string
+  expires_on?: string
   traffic_reset_day?: number
 }) {
   return {
@@ -283,7 +285,13 @@ export function ServerEditModal({
         <Form.Item name="remark" label="备注">
           <Input />
         </Form.Item>
-        <Form.Item name="traffic_reset_day" label="流量重置日" extra="每月当天 UTC 00:00 重新计量；短月按月末，重置前流量不计入页面，历史记录保留。" rules={[{ required: true }]}>
+        <Form.Item name="expires_on" label="服务器到期日期" extra="可选，仅作提醒。选择后自动填入重置日，可再修改。">
+          <Input type="date" max="9999-12-31" onChange={event => {
+            const date = event.target.value
+            if (date) form.setFieldsValue({ traffic_reset_day: Number(date.slice(-2)) })
+          }} />
+        </Form.Item>
+        <Form.Item name="traffic_reset_day" label="流量重置日" extra="每月 UTC 00:00 重置。短月取月末，下月恢复所选日期，历史记录保留。" rules={[{ required: true }]}>
           <Select options={Array.from({ length: 31 }, (_, index) => ({ value: index + 1, label: `每月 ${index + 1} 日` }))} />
         </Form.Item>
       </Form>

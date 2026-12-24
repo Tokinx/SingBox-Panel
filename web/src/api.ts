@@ -111,6 +111,7 @@ interface ServerBody {
   address_v6?: string
   region?: string
   remark?: string
+  expires_on?: string
   traffic_reset_day?: number
 }
 export const listServers = (signal?: AbortSignal) =>

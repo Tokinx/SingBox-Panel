@@ -12,6 +12,7 @@ type serverSummary struct {
 	IPv6Mode             string  `json:"ipv6_mode"`
 	AddressV6            string  `json:"address_v6"`
 	Remark               string  `json:"remark"`
+	ExpiresOn            string  `json:"expires_on"`
 	TrafficResetDay      int     `json:"traffic_reset_day"`
 	Online               bool    `json:"online"`
 	OS                   string  `json:"os"`
@@ -40,7 +41,7 @@ type serversSummary struct {
 func (a *App) serversSummary(ctx context.Context) (out serversSummary, err error) {
 	db := a.db.WithContext(ctx)
 	var rows []model.Server
-	if err = db.Select("id,name,address,ipv6_mode,address_v6,remark,traffic_reset_day,os,public_ip,public_ipv6,agent_version,singbox_installed,singbox_version,load1,mem_used,mem_total,traffic_available,traffic_upload_rate,traffic_download_rate").Order("id").Find(&rows).Error; err != nil {
+	if err = db.Select("id,name,address,ipv6_mode,address_v6,remark,expires_on,traffic_reset_day,os,public_ip,public_ipv6,agent_version,singbox_installed,singbox_version,load1,mem_used,mem_total,traffic_available,traffic_upload_rate,traffic_download_rate").Order("id").Find(&rows).Error; err != nil {
 		return
 	}
 	if err = applyServerOrder(db, rows); err != nil {
@@ -71,6 +72,7 @@ func (a *App) serversSummary(ctx context.Context) (out serversSummary, err error
 			IPv6Mode:             r.IPv6Mode,
 			AddressV6:            r.AddressV6,
 			Remark:               r.Remark,
+			ExpiresOn:            r.ExpiresOn,
 			TrafficResetDay:      r.TrafficResetDay,
 			Online:               r.Online,
 			OS:                   r.OS,

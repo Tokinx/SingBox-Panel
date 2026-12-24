@@ -425,6 +425,11 @@ var applicationMigrations = []schemaMigration{
 		name:    "administrator passkeys",
 		up:      func(tx *gorm.DB) error { return tx.AutoMigrate(&model.User{}) },
 	},
+	{
+		version: 43,
+		name:    "server expiry date",
+		up:      func(tx *gorm.DB) error { return tx.AutoMigrate(&model.Server{}) },
+	},
 }
 
 func migratePortForwards(db *gorm.DB) error {

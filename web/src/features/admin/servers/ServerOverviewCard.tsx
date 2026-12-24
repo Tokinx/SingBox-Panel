@@ -36,6 +36,7 @@ export function ServerOverviewCard({
         {server.singbox_has_update && <span className="sd-up" title={`可升级至 ${server.singbox_latest_version || ''}`}> ↑</span>}
       </span>
       <span>Agent {server.agent_version || '—'}{server.agent_has_update && <span className="sd-up"> ↑</span>}</span>
+      {server.expires_on && <span>{server.expires_on} 到期</span>}
       {server.os && <span>{server.os}</span>}
       {server.remark?.trim() && <span className="sd-remark">{server.remark}</span>}
     </>}

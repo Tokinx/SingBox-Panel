@@ -41,6 +41,14 @@ afterEach(() => {
 })
 
 describe('server remarks', () => {
+  it('fills the monthly reset day from the expiry date', async () => {
+    render(<MemoryRouter><Servers /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 Frankfurt' }))
+    fireEvent.change(screen.getByLabelText('服务器到期日期'), { target: { value: '2028-02-29' } })
+    fireEvent.click(screen.getByRole('button', { name: '确定' }))
+    await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({ expires_on: '2028-02-29', traffic_reset_day: 29 })))
+  })
+
   it('never shows an inbound count in the server list', async () => {
     const serverWithInbounds = {
       ...server,

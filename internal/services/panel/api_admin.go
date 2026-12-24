@@ -178,13 +178,14 @@ func (a *App) serverLogs(c *gin.Context) {
 // ---------- servers ----------
 
 type serverReq struct {
-	Name            string `json:"name"`
-	Address         string `json:"address"`
-	IPv6Mode        string `json:"ipv6_mode"`
-	AddressV6       string `json:"address_v6"`
-	Region          string `json:"region"`
-	Remark          string `json:"remark"`
-	TrafficResetDay *int   `json:"traffic_reset_day"`
+	Name            string  `json:"name"`
+	Address         string  `json:"address"`
+	IPv6Mode        string  `json:"ipv6_mode"`
+	AddressV6       string  `json:"address_v6"`
+	Region          string  `json:"region"`
+	Remark          string  `json:"remark"`
+	ExpiresOn       *string `json:"expires_on"`
+	TrafficResetDay *int    `json:"traffic_reset_day"`
 }
 
 type serverUpdateReq struct {
@@ -194,6 +195,7 @@ type serverUpdateReq struct {
 	AddressV6       *string `json:"address_v6"`
 	Region          *string `json:"region"`
 	Remark          *string `json:"remark"`
+	ExpiresOn       *string `json:"expires_on"`
 	TrafficResetDay *int    `json:"traffic_reset_day"`
 }
 
@@ -271,7 +273,17 @@ func (a *App) createServer(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name required"})
 		return
 	}
-	resetDay := 1
+	expiresOn, resetDay := "", 1
+	if req.ExpiresOn != nil {
+		expiresOn = *req.ExpiresOn
+		if expiresOn != "" {
+			resetDay = expiryDay(expiresOn)
+			if resetDay == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "服务器到期日期无效"})
+				return
+			}
+		}
+	}
 	if req.TrafficResetDay != nil {
 		resetDay = *req.TrafficResetDay
 	}
@@ -307,6 +319,7 @@ func (a *App) createServer(c *gin.Context) {
 		Remark:          req.Remark,
 		AgentToken:      randHex(24),
 		ConfigMode:      model.ConfigModeManaged,
+		ExpiresOn:       expiresOn,
 		TrafficResetDay: resetDay,
 	}
 	if err := a.db.Create(srv).Error; err != nil {
@@ -428,6 +441,17 @@ func (a *App) updateServer(c *gin.Context) {
 	}
 	if req.Remark != nil {
 		updates["remark"] = *req.Remark
+	}
+	if req.ExpiresOn != nil {
+		if *req.ExpiresOn != "" {
+			day := expiryDay(*req.ExpiresOn)
+			if day == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "服务器到期日期无效"})
+				return
+			}
+			updates["traffic_reset_day"] = day
+		}
+		updates["expires_on"] = *req.ExpiresOn
 	}
 	if req.TrafficResetDay != nil {
 		if !validTrafficResetDay(*req.TrafficResetDay) {

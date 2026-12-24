@@ -120,6 +120,21 @@ func TestServerTrafficResetDayUpdateAndDefault24Hours(t *testing.T) {
 	router.PUT("/servers/:id", app.updateServer)
 	router.GET("/servers/:id/traffic", app.serverTraffic)
 	path := fmt.Sprintf("/servers/%d", srv.ID)
+	for _, tc := range []struct {
+		body, expiry string
+		day, code    int
+	}{
+		{`{"expires_on":"2027-02-29"}`, "", 20, 400},
+		{`{"expires_on":"2028-02-29"}`, "2028-02-29", 29, 200},
+		{`{"expires_on":"2028-03-31","traffic_reset_day":20}`, "2028-03-31", 20, 200},
+		{`{"expires_on":""}`, "", 20, 200},
+	} {
+		res := serveJSONRequest(t, router, http.MethodPut, path, tc.body)
+		var saved model.Server
+		if res.Code != tc.code || db.First(&saved, srv.ID).Error != nil || saved.ExpiresOn != tc.expiry || saved.TrafficResetDay != tc.day {
+			t.Fatalf("expiry update %s: %s, %s/%d", tc.body, res.Body.String(), saved.ExpiresOn, saved.TrafficResetDay)
+		}
+	}
 	for _, day := range []int{-1, 0, 32} {
 		res := serveJSONRequest(t, router, http.MethodPut, path, fmt.Sprintf(`{"name":"must-not-save","traffic_reset_day":%d}`, day))
 		if res.Code != http.StatusBadRequest {
