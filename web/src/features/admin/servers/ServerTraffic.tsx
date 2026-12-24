@@ -549,13 +549,16 @@ export const TrafficTrend = memo(function TrafficTrend({
   )
 })
 
-// LiveChart owns its traffic subscription and rolling window so a 3s traffic
-// sample only re-renders this panel, never the historical chart or port table.
-const LiveChart = memo(function LiveChart({ serverId }: { serverId: number }) {
+// Share one server subscription. Only proxy samples belong in the rolling chart.
+const LiveChart = memo(function LiveChart({ serverId, onHost }: {
+  serverId: number
+  onHost: (event: SSEMessage) => void
+}) {
   const [livePoints, setLivePoints] = useState<TrafficPoint[]>([])
   const [sample, setSample] = useState<{ point: TrafficPoint; sampledAt: number } | null>(null)
   const [clock, setClock] = useState(() => performance.now())
   const onSSEMessage = useCallback((msg: SSEMessage) => {
+    if (msg.kind === 'host') return onHost(msg)
     if (msg.kind === 'reset') { setLivePoints([]); setSample(null); return }
     if (msg.kind !== 'traffic' || !Number.isFinite(msg.ts)) return
     const date = new Date(msg.ts)
@@ -579,7 +582,7 @@ const LiveChart = memo(function LiveChart({ serverId }: { serverId: number }) {
       next.push(point)
       return next
     })
-  }, [])
+  }, [onHost])
 
   const { connected } = useServerLive('server_traffic', serverId, true, onSSEMessage)
 
@@ -721,6 +724,48 @@ function storage(used = 0, total = 0) {
   }
 }
 
+type HostReading = {
+  ageMs: number
+  serverId: number
+  ts: number
+  host?: TrafficSeries['host']
+  cycle?: TrafficSeries['cycle']
+  resetDay?: number
+}
+
+// A slow history request must not replace a newer live reading. Expiring a
+// reading clears gauges and rates, but keeps the last measured billing totals.
+function useHostReading(serverId: number, data: TrafficSeries | null, server?: Server | null) {
+  const [reading, setReading] = useState<HostReading>()
+  const onHost = useCallback((event: SSEMessage) => {
+    const host = event.data as TrafficSeries['host'] | null
+    const ts = event.ts
+    if (!Number.isFinite(ts) || (event.age_ms ?? 0) >= 45_000) return
+    setReading(prev => {
+      const current = prev?.serverId === serverId ? prev : undefined
+      if (current && current.ts > ts) return current
+      return { serverId, ts, ageMs: Math.max(0, event.age_ms ?? 0), host: host ?? undefined, cycle: host?.cycle ?? current?.cycle,
+        resetDay: host?.traffic_reset_day ?? current?.resetDay }
+    })
+  }, [serverId])
+  useEffect(() => {
+    if (!reading?.host) return
+    const timer = window.setTimeout(() => {
+      setReading(current => current === reading ? { ...reading, host: undefined } : current)
+    }, 45_000 - reading.ageMs)
+    return () => window.clearTimeout(timer)
+  }, [reading])
+
+  const live = reading?.serverId === serverId && (!data?.host || reading.ts >= Date.parse(data.host.sample_at))
+    ? reading : undefined
+  const host = live ? live.host : data?.host
+  const resetDay = server?.traffic_reset_day ?? data?.traffic_reset_day
+  const cycle = live?.cycle && (!resetDay || resetDay === live.resetDay)
+    && (!data?.cycle || Date.parse(live.cycle.start) >= Date.parse(data.cycle.start))
+    ? live.cycle : data?.cycle
+  return { host, cycle, onHost, metrics: host ?? (!live && server?.online ? server : undefined) }
+}
+
 // ServerTraffic renders the overview metrics and traffic trend charts for one
 // node, forwarding the loaded series to the parent so the inbound table can
 // display per-port usage for the active time range.
@@ -789,9 +834,7 @@ export default function ServerTraffic({
   }, [])
 
   const available = !!data && (!!data.available || !!data.updated_at)
-  const host = data?.host
-  const metrics = host ?? (server?.online ? server : undefined)
-  const cycle = data?.cycle
+  const { host, cycle, metrics, onHost } = useHostReading(serverId, data, server)
 
   return (
     <div className="tr-overview">
@@ -818,7 +861,7 @@ export default function ServerTraffic({
         </section>
       </div>
       <div className="tr-grid">
-        <LiveChart key={serverId} serverId={serverId} />
+        <LiveChart key={serverId} serverId={serverId} onHost={onHost} />
         <section className="ui-card tr-panel">
           <header className="tr-panel-head">
             <h3>

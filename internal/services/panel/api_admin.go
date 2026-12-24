@@ -119,6 +119,7 @@ func (a *App) adminOverview(c *gin.Context) {
 	nodes := make([]nodeBrief, 0, len(servers))
 	for i := range servers {
 		srv := &servers[i]
+		a.hub.applyLiveMetrics(srv)
 		nodes = append(nodes, nodeBrief{
 			ID: srv.ID, Name: srv.Name, Region: srv.Region,
 			Online:  a.hub.IsOnline(srv.ID),
@@ -265,6 +266,7 @@ func (a *App) listServers(c *gin.Context) {
 	releases := getLatestSingboxReleases()
 	latestAgentVersion := a.latestAgentVersion()
 	for i := range servers {
+		a.hub.applyLiveMetrics(&servers[i])
 		servers[i].Online = a.hub.IsOnline(servers[i].ID)
 		if !servers[i].Online {
 			servers[i].TrafficUploadRate, servers[i].TrafficDownloadRate = 0, 0
@@ -386,6 +388,7 @@ func (a *App) getServer(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
+	a.hub.applyLiveMetrics(&srv)
 	srv.Online = a.hub.IsOnline(srv.ID)
 	if srv.SingboxInstalled && srv.SingboxVersion != "" {
 		releases := getLatestSingboxReleases()
@@ -504,6 +507,14 @@ func (a *App) updateServer(c *gin.Context) {
 	if err := a.db.Model(&model.Server{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+	if day, changed := updates["traffic_reset_day"].(int); changed && a.hub != nil {
+		unlock := a.hub.state.lock(id)
+		if ac := a.hub.connection(id); ac != nil && ac.meter.resetDay != day {
+			ac.meter.resetDay, ac.meter.prior = day, nil
+			ac.meter.flush(a.db)
+		}
+		unlock()
 	}
 	// A connection address only affects other servers that use its inbounds.
 	if address, changed := updates["address"].(string); changed && address != before.Address {

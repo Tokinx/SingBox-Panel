@@ -116,7 +116,7 @@ func (a *Agent) reportTrafficAt(now time.Time, reconnect bool) {
 		a.trafficReportInFlight.Store(false)
 		return
 	}
-	if !a.client.sendSessionEvent(session, protocol.EvtTraffic, protocol.TrafficEvt{Traffic: snap}, func(_ bool) {
+	if !a.client.sendSessionEvent(session, protocol.EvtTraffic, protocol.TrafficEvt{Traffic: snap, Host: a.host.sample(time.Second)}, func(_ bool) {
 		// A socket receipt only releases the queue slot. The batch is retained
 		// until a matching traffic_ack confirms database commit on the panel.
 		a.trafficReportInFlight.Store(false)
@@ -188,18 +188,17 @@ func commandTimeout(t protocol.MessageType) time.Duration {
 func (a *Agent) heartbeat() protocol.HeartbeatEvt {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	si := CollectSysInfo(ctx)
 	_, ver := DetectVersion(ctx)
+	host := a.host.sample(5 * time.Second)
 	event := protocol.HeartbeatEvt{
-		Host:           a.host.sample(),
+		Host:           host,
 		TS:             time.Now().Unix(),
-		Load1:          si.Load1,
-		MemUsed:        si.MemUsed,
-		MemTotal:       si.MemTotal,
-		Uptime:         si.Uptime,
 		SingboxActive:  ServiceActive(ctx),
 		SingboxVersion: ver,
 		Traffic:        a.traffic.summarySnapshot(),
+	}
+	if host != nil {
+		event.Load1, event.MemUsed, event.MemTotal, event.Uptime = host.Load1, host.MemUsed, host.MemTotal, host.Uptime
 	}
 	return event
 }

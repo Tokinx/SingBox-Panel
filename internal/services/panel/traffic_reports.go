@@ -36,30 +36,17 @@ func validateTrafficReport(report *protocol.TrafficReport, now time.Time) error 
 // transaction. Unlike legacy cumulative telemetry, version 2 heartbeats
 // cannot contribute bytes, and duplicate batches cannot be charged twice.
 func recordTimestampedTraffic(db *gorm.DB, serverID uint, snapshot *protocol.TrafficSnapshot, now time.Time) error {
-	if err := validateTrafficReport(snapshot.Report, now); err != nil {
+	report := snapshot.Report
+	if report == nil {
+		return nil
+	}
+	if err := validateTrafficReport(report, now); err != nil {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		var server model.Server
 		if err := tx.Select("id", "config_mode").First(&server, serverID).Error; err != nil {
 			return err
-		}
-		live := map[string]any{
-			"traffic_available":   !snapshot.Unavailable,
-			"traffic_upload_rate": snapshot.UploadRate, "traffic_download_rate": snapshot.DownloadRate,
-			"traffic_tcp_connections": snapshot.TCPConnections, "traffic_udp_connections": snapshot.UDPConnections,
-		}
-		if !snapshot.Unavailable {
-			live["traffic_updated_at"] = trafficSampleTime(snapshot.SampledAt, now)
-			live["traffic_remote_upload"], live["traffic_remote_download"] = snapshot.UploadTotal, snapshot.DownloadTotal
-		} else {
-			live["traffic_upload_rate"], live["traffic_download_rate"] = 0, 0
-			live["traffic_tcp_connections"], live["traffic_udp_connections"] = 0, 0
-		}
-		updateServer := func() error { return tx.Model(&model.Server{}).Where("id = ?", serverID).Updates(live).Error }
-		report := snapshot.Report
-		if report == nil {
-			return updateServer()
 		}
 		cursor := model.TrafficReportCursor{ServerID: serverID, Session: report.Session}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&cursor).Error; err != nil {
@@ -69,7 +56,7 @@ func recordTimestampedTraffic(db *gorm.DB, serverID uint, snapshot *protocol.Tra
 			return err
 		}
 		if report.Sequence <= cursor.Sequence {
-			return updateServer()
+			return nil
 		}
 		// Restoring an older panel database can rewind this cursor while the
 		// Agent keeps running with newer, already acknowledged sequence numbers.
@@ -146,9 +133,16 @@ func recordTimestampedTraffic(db *gorm.DB, serverID uint, snapshot *protocol.Tra
 				return err
 			}
 		}
-		live["traffic_upload"] = gorm.Expr("traffic_upload + ?", upload)
-		live["traffic_download"] = gorm.Expr("traffic_download + ?", download)
-		if err := updateServer(); err != nil {
+		updates := map[string]any{
+			"traffic_upload":    gorm.Expr("traffic_upload + ?", upload),
+			"traffic_download":  gorm.Expr("traffic_download + ?", download),
+			"traffic_available": !snapshot.Unavailable,
+		}
+		if !snapshot.Unavailable {
+			updates["traffic_updated_at"] = trafficSampleTime(snapshot.SampledAt, now)
+			updates["traffic_remote_upload"], updates["traffic_remote_download"] = snapshot.UploadTotal, snapshot.DownloadTotal
+		}
+		if err := tx.Model(&model.Server{}).Where("id = ?", serverID).Updates(updates).Error; err != nil {
 			return err
 		}
 		return tx.Model(&cursor).Update("sequence", report.Sequence).Error

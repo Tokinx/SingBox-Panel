@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tokinx/singbox-panel/internal/domain/protocol"
 )
@@ -13,6 +14,8 @@ import (
 type hostSampler struct {
 	mu          sync.Mutex
 	total, idle uint64
+	latest      *protocol.HostMetrics
+	sampled     time.Time
 }
 
 func (h *hostSampler) cpu(stat string) *float64 {
@@ -46,13 +49,20 @@ func hostFile(path string) string {
 	return string(b)
 }
 
-func (h *hostSampler) sample() *protocol.HostMetrics {
+func (h *hostSampler) sample(maxAge time.Duration) *protocol.HostMetrics {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// Older panels still read the heartbeat. Reuse the most recent fast
+	// sample so concurrent reports do not advance the CPU baseline twice.
+	if h.latest != nil && time.Since(h.sampled) < maxAge {
+		return h.latest
+	}
 	m := &protocol.HostMetrics{Cores: runtime.NumCPU(), CPUPercent: h.cpu(hostFile("/proc/stat"))}
+	m.Load1, m.Uptime = loadAvg1(), uptimeSeconds()
+	m.MemUsed, m.MemTotal = memInfo()
 	m.DiskUsed, m.DiskTotal = rootUsage()
 	var free uint64
 	for line := range strings.SplitSeq(hostFile("/proc/meminfo"), "\n") {
@@ -99,6 +109,7 @@ func (h *hostSampler) sample() *protocol.HostMetrics {
 		_, err := os.Stat("/sys/class/net/" + name + "/device")
 		return err == nil
 	})
+	h.latest, h.sampled = m, time.Now()
 	return m
 }
 

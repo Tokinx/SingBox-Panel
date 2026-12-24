@@ -119,6 +119,8 @@ export interface TrafficBytes {
 export interface TrafficSeries {
   cycle?: { start: string; next: string; host_first_day?: string; host?: TrafficBytes; proxy?: TrafficBytes }
   host?: {
+    cycle?: TrafficSeries['cycle']
+    traffic_reset_day?: number
     sample_at: string
     cpu_percent?: number
     cores: number

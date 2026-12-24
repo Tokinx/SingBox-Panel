@@ -901,8 +901,13 @@ func (a *App) serverTraffic(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	a.hub.applyLiveMetrics(&server)
+	host := a.hub.currentHost(serverID, now)
+	if host != nil && host.Cycle != nil && host.Cycle.Start.Equal(cycle.Start) {
+		cycle.Host, cycle.HostFirstDay = host.Cycle.Host, host.Cycle.HostFirstDay
+	}
 	c.JSON(http.StatusOK, trafficSeries{
-		Host:      a.hub.currentHost(serverID, now),
+		Host:      host,
 		Cycle:     cycle,
 		Available: server.TrafficAvailable,
 		Range:     rangeName, StepSeconds: int64(rangeConfig.step / time.Second), Timezone: "UTC",

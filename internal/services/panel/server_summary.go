@@ -56,6 +56,7 @@ func (a *App) serversSummary(ctx context.Context) (out serversSummary, err error
 	releases := getLatestSingboxReleases()
 	out.Servers = make([]serverSummary, len(rows))
 	for i, r := range rows {
+		a.hub.applyLiveMetrics(&r)
 		r.Online = a.hub.IsOnline(r.ID)
 		if !r.Online {
 			r.TrafficUploadRate, r.TrafficDownloadRate = 0, 0

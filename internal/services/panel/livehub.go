@@ -103,6 +103,20 @@ func (lh *liveHub) publishTraffic(serverID uint, snapshot *protocol.TrafficSnaps
 	lh.mu.Unlock()
 }
 
+// Host samples are current state only. Never replay them as chart history.
+func (lh *liveHub) publishHost(id uint, status *hostStatus) {
+	evt := liveEvent{Kind: "host", TS: time.Now().UnixMilli(), Data: status}
+	lh.mu.Lock()
+	defer lh.mu.Unlock()
+	lh.admin.publish(id, evt)
+	for _, sub := range lh.subs[id] {
+		select {
+		case sub.ch <- evt:
+		default:
+		}
+	}
+}
+
 // publishProgress forwards a progress event to subscribers (and logs it).
 func (lh *liveHub) publishProgress(serverID uint, evt protocol.ProgressEvt) {
 	le := liveEvent{

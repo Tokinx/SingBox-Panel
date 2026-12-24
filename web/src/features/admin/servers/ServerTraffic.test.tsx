@@ -130,6 +130,37 @@ describe('live traffic freshness', () => {
     expectRates(true)
   })
 
+  it('updates both host cards without reloading history and expires only the live gauges', async () => {
+    const onDataChange = vi.fn()
+    const { rerender } = render(<ServerTraffic serverId={1} onDataChange={onDataChange} />)
+    const calls = onDataChange.mock.calls.length
+    const host = {
+      sample_at: new Date(SERVER_TS).toISOString(), cpu_percent: 23, cores: 4,
+      mem_used: 1024, mem_total: 2048, load1: 0.5, tcp: 77, udp: 9,
+      rate: { upload: 100, download: 200 }, traffic_reset_day: 1,
+      cycle: { start: '2026-10-01', next: '2026-11-01', host: { upload: 1024, download: 2048 } },
+    }
+    emit({ kind: 'host', data: host, age_ms: 5_000 })
+    expect(screen.getByText('23.0%')).toBeTruthy()
+    expect(screen.getByText('77')).toBeTruthy()
+    expect(screen.getByText('200 B/s')).toBeTruthy()
+    expect(screen.getByText('3.00 KB')).toBeTruthy()
+    emit({ kind: 'host', ts: SERVER_TS - 1, data: { ...host, cpu_percent: 1 } })
+    expect(screen.getByText('23.0%')).toBeTruthy()
+    advance(40_000)
+    expect(screen.queryByText('200 B/s')).toBeNull()
+    expect(screen.queryByText('23.0%')).toBeNull()
+    expect(screen.getByText('3.00 KB')).toBeTruthy()
+    emit({ kind: 'host', ts: SERVER_TS + 46_000, data: host })
+    expect(screen.getByText('23.0%')).toBeTruthy()
+    emit({ kind: 'host', ts: SERVER_TS + 47_000, data: null })
+    expect(screen.queryByText('77')).toBeNull()
+    expect(getServerTraffic).toHaveBeenCalledTimes(1)
+    expect(onDataChange).toHaveBeenCalledTimes(calls)
+    rerender(<ServerTraffic serverId={2} />)
+    expect(screen.queryByText('3.00 KB')).toBeNull()
+  })
+
   it('keeps proxy totals out of the host summary when the agent has no network sample', async () => {
     vi.mocked(getServerTraffic).mockResolvedValueOnce({
       available: false, range: '24h', step_seconds: 3600, traffic_reset_day: 1, updated_at: null,
@@ -203,6 +234,11 @@ describe('live traffic freshness', () => {
     const memCard = screen.getByText('内存').parentElement!
     expect(within(memCard).getByText('50%')).toBeTruthy()
     expect(within(memCard).getByText('512.00 MB / 1.00 GB')).toBeTruthy()
+    emit({ kind: 'host', ts: SERVER_TS + 3000, data: { ...series.host, cpu_percent: 67, traffic_reset_day: 1, cycle: series.cycle } })
+    vi.mocked(getServerTraffic).mockResolvedValueOnce(series)
+    await act(async () => { advance(60_000) })
+    expect(screen.queryByText('21.0%')).toBeNull()
+    expect(screen.getByText('5.00 KB')).toBeTruthy()
   })
 })
 

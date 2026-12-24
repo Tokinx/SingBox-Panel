@@ -170,7 +170,7 @@ func TestTrafficSQLBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Log(name, len(counter.statements))
-		if name == "node" && len(counter.statements) > 7 || name == "live" && len(counter.statements) != 2 {
+		if name == "node" && len(counter.statements) > 7 || name == "live" && len(counter.statements) != 0 {
 			t.Errorf("%s SQL count %d", name, len(counter.statements))
 		}
 		for _, q := range counter.statements {

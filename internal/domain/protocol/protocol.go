@@ -170,6 +170,10 @@ type RegisterEvt struct {
 // HostMetrics is optional for older agents. Network counters are cumulative
 // bytes per interface so reconnects do not replay previously counted traffic.
 type HostMetrics struct {
+	Load1      float64                   `json:"load1"`
+	MemUsed    uint64                    `json:"mem_used"`
+	MemTotal   uint64                    `json:"mem_total"`
+	Uptime     int64                     `json:"uptime"`
 	CPUPercent *float64                  `json:"cpu_percent,omitempty"`
 	Cores      int                       `json:"cores"`
 	DiskUsed   uint64                    `json:"disk_used"`
@@ -331,6 +335,7 @@ type LogEvt struct {
 // TrafficEvt is a high-frequency traffic snapshot sent independently of the
 // heartbeat, allowing 2-3s reporting without bloating the heartbeat payload.
 type TrafficEvt struct {
+	Host    *HostMetrics     `json:"host,omitempty"`
 	Traffic *TrafficSnapshot `json:"traffic,omitempty"`
 }
 

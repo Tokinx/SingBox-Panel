@@ -63,10 +63,19 @@ type agentConn struct {
 	done     chan struct{}
 	stopped  chan struct{}
 
-	mu      sync.Mutex
-	host    *hostStatus
-	pending map[string]chan protocol.CommandResultEvt
-	closed  bool
+	mu   sync.Mutex
+	host *hostStatus
+	// Written under Hub.state for this connection only.
+	meter         hostMeter
+	lastHostPush  time.Time
+	lastSeenWrite time.Time
+	lastVersion   string
+	lastActive    bool
+	// Read by HTTP snapshots under mu.
+	trafficSample *protocol.TrafficSnapshot
+	trafficAt     time.Time
+	pending       map[string]chan protocol.CommandResultEvt
+	closed        bool
 }
 
 // register installs a connection for a server, displacing any previous one.
@@ -86,6 +95,9 @@ func (h *Hub) register(serverID uint, remoteIP string, conn *websocket.Conn) *ag
 	old := h.conns[serverID]
 	h.conns[serverID] = ac
 	h.mu.Unlock()
+	if old != nil {
+		old.meter.flush(h.db)
+	}
 	touchServerSeen(h.db, serverID, true)
 	h.live.admin.notify()
 	unlockState()
@@ -121,6 +133,8 @@ func (h *Hub) unregister(ac *agentConn) {
 	}
 	h.mu.Unlock()
 	if removed {
+		ac.meter.flush(h.db)
+		h.live.publishHost(ac.serverID, nil)
 		touchServerSeen(h.db, ac.serverID, false)
 		h.live.admin.notify()
 		if err := h.traffic.record(ac.serverID, nil); err != nil {
@@ -362,7 +376,11 @@ func (h *Hub) handleEvent(ac *agentConn, env protocol.Envelope) {
 	case protocol.EvtTraffic:
 		var e protocol.TrafficEvt
 		if env.Decode(&e) == nil && e.Traffic != nil {
-			if err := h.traffic.record(serverID, e.Traffic); err != nil {
+			if e.Host != nil {
+				ac.lastHostPush = time.Now()
+				h.updateHost(ac, e.Host, ac.lastHostPush)
+			}
+			if err := h.recordTraffic(ac, e.Traffic); err != nil {
 				log.Printf("traffic: record server %d: %v", serverID, err)
 				return
 			}
@@ -442,38 +460,92 @@ func (h *Hub) onRegister(ac *agentConn, e protocol.RegisterEvt) {
 	}
 }
 
+// Live snapshots have no billable deltas in protocol v2. Keep only the
+// fields used by API readers. Accounting reports still require a durable ACK.
+func (h *Hub) recordTraffic(ac *agentConn, snapshot *protocol.TrafficSnapshot) error {
+	now := time.Now()
+	live := protocol.TrafficSnapshot{Unavailable: true}
+	if snapshot != nil {
+		live = *snapshot
+		live.Report, live.Users, live.Ports = nil, nil, nil
+	}
+	ac.mu.Lock()
+	wasUnavailable := ac.trafficSample != nil && ac.trafficSample.Unavailable
+	ac.trafficSample, ac.trafficAt = &live, now
+	ac.mu.Unlock()
+	if snapshot == nil && wasUnavailable {
+		return nil
+	}
+	return h.traffic.record(ac.serverID, snapshot)
+}
+
+func (h *Hub) applyLiveMetrics(s *model.Server) {
+	if h == nil {
+		return
+	}
+	ac := h.connection(s.ID)
+	if ac == nil {
+		return
+	}
+	ac.mu.Lock()
+	defer ac.mu.Unlock()
+	if host := ac.host; host != nil && time.Since(host.SampleAt) <= 45*time.Second {
+		s.MemUsed, s.MemTotal, s.Load1, s.Uptime = host.MemUsed, host.MemTotal, host.Load1, host.Uptime
+	}
+	if t := ac.trafficSample; t != nil {
+		s.TrafficAvailable = !t.Unavailable && time.Since(ac.trafficAt) <= 45*time.Second
+		if s.TrafficAvailable {
+			s.TrafficUploadRate, s.TrafficDownloadRate = t.UploadRate, t.DownloadRate
+			s.TrafficTCPConnections, s.TrafficUDPConnections = t.TCPConnections, t.UDPConnections
+			at := trafficSampleTime(t.SampledAt, ac.trafficAt)
+			s.TrafficUpdatedAt = &at
+		} else {
+			s.TrafficUploadRate, s.TrafficDownloadRate = 0, 0
+			s.TrafficTCPConnections, s.TrafficUDPConnections = 0, 0
+		}
+	}
+}
+
 func (h *Hub) onHeartbeat(ac *agentConn, e protocol.HeartbeatEvt) {
 	if !h.isCurrentConnection(ac.serverID, ac) {
 		return
 	}
 	serverID := ac.serverID
 	now := time.Now()
-	updates := map[string]any{
-		"online":         true,
-		"last_seen":      &now,
-		"load1":          e.Load1,
-		"mem_used":       e.MemUsed,
-		"mem_total":      e.MemTotal,
-		"uptime":         e.Uptime,
-		"singbox_active": e.SingboxActive,
+	if now.Sub(ac.lastHostPush) > 15*time.Second {
+		// Compatibility with agents that only attach metrics to heartbeats.
+		if e.Host != nil {
+			e.Host.Load1, e.Host.MemUsed, e.Host.MemTotal, e.Host.Uptime = e.Load1, e.MemUsed, e.MemTotal, e.Uptime
+		}
+		h.updateHost(ac, e.Host, now)
 	}
-	h.updateHost(ac, e, now)
-	capabilityChanged := false
-	if e.SingboxVersion != "" {
-		updates["singbox_version"] = e.SingboxVersion
-		updates["singbox_installed"] = true
-		var previous model.Server
-		if h.db.Select("singbox_version").First(&previous, serverID).Error == nil &&
-			previous.SingboxVersion != e.SingboxVersion &&
-			statsAPISupported(previous.SingboxVersion) != statsAPISupported(e.SingboxVersion) {
-			capabilityChanged = true
+	versionChanged := e.SingboxVersion != "" && ac.lastVersion != e.SingboxVersion
+	if versionChanged || ac.lastActive != e.SingboxActive || now.Sub(ac.lastSeenWrite) >= time.Minute {
+		updates := map[string]any{"online": true, "last_seen": &now, "singbox_active": e.SingboxActive}
+		if e.Host == nil {
+			// Agents predating host telemetry have no live resource stream.
+			updates["load1"], updates["mem_used"], updates["mem_total"], updates["uptime"] = e.Load1, e.MemUsed, e.MemTotal, e.Uptime
+		}
+		capabilityChanged := false
+		if e.SingboxVersion != "" {
+			updates["singbox_version"], updates["singbox_installed"] = e.SingboxVersion, true
+			if versionChanged {
+				var previous model.Server
+				capabilityChanged = h.db.Select("singbox_version").First(&previous, serverID).Error == nil &&
+					statsAPISupported(previous.SingboxVersion) != statsAPISupported(e.SingboxVersion)
+			}
+		}
+		if err := h.db.Model(&model.Server{}).Where("id = ?", serverID).Updates(updates).Error; err == nil {
+			ac.lastSeenWrite, ac.lastActive = now, e.SingboxActive
+			if versionChanged {
+				ac.lastVersion = e.SingboxVersion
+			}
+			if capabilityChanged && h.AfterStatsCapabilityChange != nil {
+				h.AfterStatsCapabilityChange(serverID)
+			}
 		}
 	}
-	h.db.Model(&model.Server{}).Where("id = ?", serverID).Updates(updates)
-	if capabilityChanged && h.AfterStatsCapabilityChange != nil {
-		h.AfterStatsCapabilityChange(serverID)
-	}
-	if err := h.traffic.record(serverID, e.Traffic); err != nil {
+	if err := h.recordTraffic(ac, e.Traffic); err != nil {
 		log.Printf("traffic: record server %d: %v", serverID, err)
 	}
 	if e.Traffic == nil {

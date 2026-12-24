@@ -379,6 +379,9 @@ func (a *App) Run(ctx context.Context) error {
 	a.Close()
 	// Persist buffered traffic history before the process exits.
 	a.flushTraffic()
+	if a.hub != nil {
+		a.hub.flushHostMeters()
+	}
 	if err != nil && err != http.ErrServerClosed {
 		return err
 	}
