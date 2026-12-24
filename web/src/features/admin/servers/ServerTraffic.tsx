@@ -632,33 +632,39 @@ function HostUsage({ cycle, speed }: { cycle?: TrafficSeries['cycle']; speed?: T
   return (
     <section className="ui-card tr-summary-panel" aria-label="整机网卡">
       <header>
-        <h3>整机网卡</h3>
-        {cycle && <span>{cycle.start.slice(0, 10)} 起</span>}
+        <h3>本期流量</h3>
+        <div>
+          <span>整机网卡</span>
+          {cycle && <span>{cycle.start.slice(0, 10)} 起</span>}
+        </div>
       </header>
       <div className="tr-host-usage">
-        <div className="tr-total">
-          <strong>{bytes ? formatBytes(sum) : '—'}</strong>
-          <span>{bytes ? '本期累计' : '暂无网卡数据'}</span>
-        </div>
-        <div className="tr-split" aria-hidden="true">
-          {bytes && sum > 0 && <>
-            <i style={{ flexGrow: bytes.download / sum }} />
-            <i style={{ flexGrow: bytes.upload / sum }} />
-          </>}
-        </div>
-        <div className="tr-directions">
-          {TRAFFIC_SERIES.map(({ key, label }) => (
-            <div key={key}>
-              <span>{key === 'download' ? <ArrowDown /> : <ArrowUp />}{label}</span>
-              <b>{bytes ? formatBytes(bytes[key]) : '—'}</b>
-              <small>{speed ? rate(speed[key]) : '—'}</small>
+        {(['upload', 'download'] as const).map(key => {
+          const upload = key === 'upload'
+          const label = upload ? '上传' : '下载'
+          const percent = bytes && sum > 0 ? bytes[key] / sum * 100 : null
+          return (
+            <div key={key} role="group" aria-label={label}>
+              <h4>{upload ? <ArrowUp /> : <ArrowDown />}{label}</h4>
+              <strong>{bytes ? formatBytes(bytes[key]) : '—'}</strong>
+              <div className="tr-share" aria-hidden="true">
+                {percent != null && <i style={{ width: `${percent}%` }} />}
+              </div>
+              <div className="tr-host-reading">
+                <span>{label}速率</span>
+                <b>{speed ? rate(speed[key]) : '—'}</b>
+              </div>
+              <div className="tr-host-reading">
+                <span>流量占比</span>
+                <b>{percent != null ? `${percent.toFixed(1)}%` : '—'}</b>
+              </div>
             </div>
-          ))}
-        </div>
+          )
+        })}
       </div>
-      <footer>
-        <span>下次重置</span>
-        {cycle ? <time dateTime={cycle.next}>{cycle.next.slice(0, 10)} 00:00 UTC</time> : '—'}
+      <footer className="tr-host-footer">
+        <span>{bytes ? <>本期总流量 <b>{formatBytes(sum)}</b></> : '暂无网卡数据'}</span>
+        <span>下次重置 {cycle ? <time dateTime={cycle.next}>{cycle.next.slice(0, 10)} 00:00 UTC</time> : '—'}</span>
       </footer>
     </section>
   )
