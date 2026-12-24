@@ -255,13 +255,18 @@ export const TrafficTrend = memo(function TrafficTrend({
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
-  const [width, setWidth] = useState(1)
+  const [{ width, height }, setSize] = useState({ width: 1, height: 250 })
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
 
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
-    const measure = () => setWidth(Math.max(1, Math.floor(el.getBoundingClientRect().width || el.clientWidth)))
+    const measure = () => {
+      const rect = el.getBoundingClientRect()
+      const width = Math.max(1, Math.floor(rect.width || el.clientWidth))
+      const height = Math.floor(rect.height || el.clientHeight || 250)
+      setSize(prev => prev.width === width && prev.height === height ? prev : { width, height })
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -272,7 +277,6 @@ export const TrafficTrend = memo(function TrafficTrend({
     setHoveredIndex(null)
   }, [range, mode])
 
-  const height = 250
   const left = width < 260 ? 44 : 56
   const right = width < 260 ? 18 : 26
   const top = 18
@@ -608,7 +612,7 @@ const LiveChart = memo(function LiveChart({ serverId }: { serverId: number }) {
   return (
     <section className="ui-card tr-panel">
       <header className="tr-panel-head">
-        <h3>sing-box 实时速度</h3>
+        <h3>实时速度</h3>
         <TrafficLegend />
       </header>
       <div className="tr-proxy-rate" role="group" aria-label="sing-box 实时速率">
@@ -797,7 +801,7 @@ export default function ServerTraffic({
         <section className="ui-card tr-panel">
           <header className="tr-panel-head">
             <h3>
-              sing-box 历史用量
+              历史用量
               <span className="tr-panel-note mono">UTC</span>
             </h3>
             <div className="tr-actions">
@@ -821,10 +825,6 @@ export default function ServerTraffic({
           ) : (
             <div className="tr-chart-empty">{loading ? '读取中…' : '暂无数据'}</div>
           )}
-          {cycle?.proxy && <div className="tr-proxy-cycle">
-            <span>本期累计 <b>{formatBytes(cycle.proxy.download + cycle.proxy.upload)}</b></span>
-            <span>↓ {formatBytes(cycle.proxy.download)}　↑ {formatBytes(cycle.proxy.upload)}</span>
-          </div>}
         </section>
       </div>
     </div>

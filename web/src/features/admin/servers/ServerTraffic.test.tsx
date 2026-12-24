@@ -141,7 +141,7 @@ describe('live traffic freshness', () => {
     const network = within(screen.getByRole('region', { name: '整机网卡' }))
     expect(network.getByText('暂无网卡数据')).toBeTruthy()
     expect(network.queryByText('2.00 KB')).toBeNull()
-    expect(screen.getByText('2.00 KB')).toBeTruthy()
+    expect(screen.queryByText('2.00 KB')).toBeNull()
   })
 
   it('renders combined server load/memory and period traffic metrics and forwards traffic series to parent', async () => {
@@ -188,8 +188,10 @@ describe('live traffic freshness', () => {
     expect(within(download).getByText('4.00 KB')).toBeTruthy()
     expect(within(download).getByText('8.00 KB/s')).toBeTruthy()
     expect(network.queryByText(/sing-box/)).toBeNull()
-    const history = screen.getByText('sing-box 历史用量').closest('section')!
-    expect(within(history).getByText('4.00 KB')).toBeTruthy()
+    const history = screen.getByText('历史用量').closest('section')!
+    expect(screen.getByRole('heading', { name: '实时速度' })).toBeTruthy()
+    expect(within(history).queryByText(/本期累计/)).toBeNull()
+    expect(within(history).queryByText('4.00 KB')).toBeNull()
     expect(within(screen.getByText('CPU').parentElement!).getByText('21.0%')).toBeTruthy()
     expect(screen.getByText('2 核')).toBeTruthy()
     expect(screen.getByText('25%')).toBeTruthy()
@@ -204,16 +206,16 @@ describe('live traffic freshness', () => {
   })
 })
 
-function mockChartWidth(width: number, height = 250) {
+function mockChartWidth(width: number, height = 250, svgHeight = height) {
   return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     if (this.classList?.contains('tr-chart') || this.tagName.toLowerCase() === 'svg') {
       return {
         left: 0,
         top: 0,
         width,
-        height,
+        height: this.tagName.toLowerCase() === 'svg' ? svgHeight : height,
         right: width,
-        bottom: height,
+        bottom: this.tagName.toLowerCase() === 'svg' ? svgHeight : height,
         x: 0,
         y: 0,
         toJSON: () => ({}),
@@ -367,7 +369,7 @@ describe('historical usage stacked bar chart', () => {
     expect(head.nextElementSibling).toBe(legend)
     expect(legend.nextElementSibling).toBe(chartWrap)
     expect(head.querySelector('.tr-legend')).toBeNull()
-    expect(within(head as HTMLElement).getByText('sing-box 历史用量')).toBeTruthy()
+    expect(within(head as HTMLElement).getByText('历史用量')).toBeTruthy()
     expect(within(head as HTMLElement).getByText('UTC')).toBeTruthy()
     expect(within(legend as HTMLElement).getByText('下载')).toBeTruthy()
     expect(within(legend as HTMLElement).getByText('上传')).toBeTruthy()
@@ -684,7 +686,7 @@ describe('historical usage stacked bar chart', () => {
     const screenX29 = offsetX + (left + slot * 29.5) * scale
     const screenXOutLeft = offsetX + 50 * scale
 
-    mockChartWidth(width, height)
+    mockChartWidth(width, 250, height)
     render(<TrafficTrend points={points} range="30d" stepSeconds={86400} mode="usage" />)
     const svg = screen.getByRole('img', { name: '上传下载历史用量柱状图' }) as unknown as SVGSVGElement
 
