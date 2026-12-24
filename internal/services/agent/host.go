@@ -16,6 +16,7 @@ type hostSampler struct {
 	total, idle uint64
 	latest      *protocol.HostMetrics
 	sampled     time.Time
+	storageAt   time.Time
 }
 
 func (h *hostSampler) cpu(stat string) *float64 {
@@ -63,22 +64,28 @@ func (h *hostSampler) sample(maxAge time.Duration) *protocol.HostMetrics {
 	m := &protocol.HostMetrics{Cores: runtime.NumCPU(), CPUPercent: h.cpu(hostFile("/proc/stat"))}
 	m.Load1, m.Uptime = loadAvg1(), uptimeSeconds()
 	m.MemUsed, m.MemTotal = memInfo()
-	m.DiskUsed, m.DiskTotal = rootUsage()
-	var free uint64
-	for line := range strings.SplitSeq(hostFile("/proc/meminfo"), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
+	if h.latest != nil && time.Since(h.storageAt) < 10*time.Second {
+		m.DiskUsed, m.DiskTotal = h.latest.DiskUsed, h.latest.DiskTotal
+		m.SwapUsed, m.SwapTotal = h.latest.SwapUsed, h.latest.SwapTotal
+	} else {
+		h.storageAt = time.Now()
+		m.DiskUsed, m.DiskTotal = rootUsage()
+		var free uint64
+		for line := range strings.SplitSeq(hostFile("/proc/meminfo"), "\n") {
+			f := strings.Fields(line)
+			if len(f) < 2 {
+				continue
+			}
+			if f[0] == "SwapTotal:" {
+				m.SwapTotal, _ = strconv.ParseUint(f[1], 10, 64)
+			}
+			if f[0] == "SwapFree:" {
+				free, _ = strconv.ParseUint(f[1], 10, 64)
+			}
 		}
-		if f[0] == "SwapTotal:" {
-			m.SwapTotal, _ = strconv.ParseUint(f[1], 10, 64)
-		}
-		if f[0] == "SwapFree:" {
-			free, _ = strconv.ParseUint(f[1], 10, 64)
-		}
+		m.SwapUsed = (m.SwapTotal - min(free, m.SwapTotal)) * 1024
+		m.SwapTotal *= 1024
 	}
-	m.SwapUsed = (m.SwapTotal - min(free, m.SwapTotal)) * 1024
-	m.SwapTotal *= 1024
 	for _, path := range []string{"/proc/net/sockstat", "/proc/net/sockstat6"} {
 		for line := range strings.SplitSeq(hostFile(path), "\n") {
 			f := strings.Fields(line)

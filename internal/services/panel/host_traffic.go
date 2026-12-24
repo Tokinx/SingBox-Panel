@@ -150,7 +150,7 @@ func (m *hostMeter) record(db *gorm.DB, id uint, sample *protocol.HostMetrics, n
 	next := hostBaseline{sample.BootID, sample.Interfaces}
 	delta, valid := interfaceDelta(m.previous, next)
 	var rate *protocol.InterfaceBytes
-	if valid && elapsed >= time.Second && elapsed <= 45*time.Second {
+	if valid && elapsed >= 500*time.Millisecond && elapsed <= 45*time.Second {
 		rate = &protocol.InterfaceBytes{Upload: uint64(float64(delta.Upload) / elapsed.Seconds()), Download: uint64(float64(delta.Download) / elapsed.Seconds())}
 	}
 	if !m.row.Bucket.Equal(day) {

@@ -686,6 +686,18 @@ describe('historical usage stacked bar chart', () => {
     expect(svg.querySelector('.tr-tooltip')).toBeNull()
   })
 
+  it('plots idle and live samples at their actual time spacing', () => {
+    mockChartWidth(600)
+    render(<ServerTraffic serverId={1} />)
+    for (const ms of [0, 10_000, 11_000]) emit({ ts: SERVER_TS + ms })
+    const svg = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
+    const [a, b, c] = svg.querySelector('.tr-line-download')!.getAttribute('points')!
+      .split(' ').map(pair => Number(pair.split(',')[0]))
+    expect((b - a) / (c - b)).toBeCloseTo(10)
+    fireEvent.mouseMove(svg, { clientX: b })
+    expect(Number(svg.querySelector('.tr-crosshair')!.getAttribute('x1'))).toBeCloseTo(b)
+  })
+
   it('preserves mode="rate" area/line trend chart, crosshair, circles, and /s tooltip without regression', () => {
     mockChartWidth(600)
     render(<ServerTraffic serverId={1} />)

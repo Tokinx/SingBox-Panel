@@ -198,7 +198,7 @@ func (c *adminClient) removeLocked(code int) {
 	}
 	c.code = code
 	c.releaseLogsLocked()
-	c.traffic = nil
+	c.setTrafficLocked(nil)
 	c.summary = false
 	c.previous = nil
 	close(c.done)

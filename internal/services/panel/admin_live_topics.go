@@ -20,6 +20,17 @@ func (h *adminLiveHub) notify() {
 	}
 }
 
+// Called under adminLiveHub.mu for subscription changes and every exit path.
+func (c *adminClient) setTrafficLocked(next *liveTopic) {
+	if c.traffic != nil {
+		c.hub.app.hub.changeViewers(c.traffic.ServerID, -1)
+	}
+	c.traffic = next
+	if next != nil {
+		c.hub.app.hub.changeViewers(next.ServerID, 1)
+	}
+}
+
 // Take the history and install the subscriber under the same lock as publish.
 // The lock order is liveHub.mu, adminLiveHub.mu, logSessionsMu.
 func (c *adminClient) subscribe(topics []liveTopic) bool {
@@ -61,9 +72,9 @@ func (c *adminClient) subscribe(topics []liveTopic) bool {
 	}
 	c.summary = summary
 	if traffic == nil {
-		c.traffic = nil
+		c.setTrafficLocked(nil)
 	} else if c.traffic == nil || *traffic != *c.traffic {
-		c.traffic = traffic
+		c.setTrafficLocked(traffic)
 		events := make([]timedEvent, 0, 120)
 		for _, e := range l.recentTraffic[traffic.ServerID] {
 			events = append(events, timedEvent{e})

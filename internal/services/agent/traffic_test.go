@@ -93,6 +93,54 @@ func TestTrafficSummaryDoesNotCarryPortDeltas(t *testing.T) {
 	}
 }
 
+func TestAdaptiveTrafficSchedule(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	s := newTrafficSampler()
+	s.lastFreeze = now
+	client := NewClient("https://panel.example.com", "token", false)
+	client.activeSession.Store(1)
+	a := &Agent{client: client, traffic: s, reportBatchInterval: 15 * time.Second}
+	var clock trafficClock
+	var billed uint64
+	for i := 1; i <= 30; i++ {
+		at := now.Add(time.Duration(i) * time.Second)
+		s.bucket(at).Upload += uint64(i)
+		interval := uint32(10)
+		if i >= 11 && i <= 14 {
+			interval = 1
+		}
+		live, account := clock.tick(interval)
+		if live || account {
+			a.sendTraffic(at, false, live, account)
+		}
+		wantLive := i >= 10 && i <= 14 || i == 24
+		wantReport := i%15 == 0
+		if len(client.send) == 0 {
+			if wantLive || wantReport {
+				t.Fatalf("missing frame at second %d", i)
+			}
+			continue
+		}
+		q := <-client.send
+		q.complete(true)
+		var e protocol.TrafficEvt
+		if q.env.Decode(&e) != nil || e.Traffic == nil || e.AccountingOnly == wantLive || (!wantLive && e.Host != nil) {
+			t.Fatalf("unexpected frame at second %d: %+v", i, e)
+		}
+		r := e.Traffic.Report
+		if (r != nil) != wantReport {
+			t.Fatalf("accounting schedule changed at second %d", i)
+		}
+		if r != nil {
+			billed += r.Buckets[0].Upload
+			s.acknowledgeReport(protocol.TrafficAck{Session: r.Session, Sequence: r.Sequence})
+		}
+	}
+	if billed != 465 {
+		t.Fatalf("expected sum of 1..30 bytes, got %d", billed)
+	}
+}
+
 func TestTrafficReportsWaitForPanelAcknowledgement(t *testing.T) {
 	sampler := newTrafficSampler()
 	now := time.Now().UTC()

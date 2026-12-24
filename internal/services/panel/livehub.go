@@ -31,11 +31,12 @@ type trafficSub struct {
 // on a closed channel (which would panic) — a subscriber that is too slow to
 // drain its buffer simply drops the sample.
 type liveHub struct {
-	admin *adminLiveHub
-	mu    sync.Mutex
-	subs  map[uint][]*trafficSub // serverID -> subscribers
+	admin         *adminLiveHub
+	changeViewers func(uint, int)
+	mu            sync.Mutex
+	subs          map[uint][]*trafficSub // serverID -> subscribers
 
-	// recentTraffic keeps the last 120 samples (≈6 min at 3s interval) per server
+	// recentTraffic keeps the last 120 samples per server
 	// so a newly connected SSE client gets immediate history instead of an empty chart.
 	recentTraffic map[uint][]liveEvent
 }
@@ -53,6 +54,9 @@ func (lh *liveHub) subscribe(serverID uint) (*trafficSub, []liveEvent) {
 	sub := &trafficSub{ch: make(chan liveEvent, 64)}
 	lh.mu.Lock()
 	lh.subs[serverID] = append(lh.subs[serverID], sub)
+	if lh.changeViewers != nil {
+		lh.changeViewers(serverID, 1)
+	}
 	recent := lh.recentTraffic[serverID]
 	backlog := make([]liveEvent, len(recent))
 	copy(backlog, recent)
@@ -65,6 +69,9 @@ func (lh *liveHub) unsubscribe(serverID uint, sub *trafficSub) {
 	subs := lh.subs[serverID]
 	for i, s := range subs {
 		if s == sub {
+			if lh.changeViewers != nil {
+				lh.changeViewers(serverID, -1)
+			}
 			lh.subs[serverID] = append(subs[:i], subs[i+1:]...)
 			break
 		}

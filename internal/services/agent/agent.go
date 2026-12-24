@@ -72,9 +72,6 @@ func (a *Agent) Run(ctx context.Context) {
 	// for closing connections. Without it the Clash poll alone keeps per-port
 	// accounting working.
 	workers.Go(func() { newStatsStream(a.traffic).run(ctx) })
-	// Push high-frequency traffic snapshots every 3s, independent of the 10s
-	// heartbeat. This lets the panel capture short-lived rate spikes without
-	// bloating the heartbeat payload.
 	workers.Go(func() { a.trafficReportLoop(ctx) })
 	// Ensure log stream stops when the agent exits.
 	go func() {
@@ -86,19 +83,38 @@ func (a *Agent) Run(ctx context.Context) {
 	a.traffic.FlushState()
 }
 
-// trafficReportLoop sends a TrafficEvt every 3 seconds. The heartbeat still
-// carries a snapshot too, so the panel always gets at least one per 10s even
-// if this loop is starved.
+type trafficClock struct {
+	ticks, sinceLive uint32
+}
+
+func (c *trafficClock) tick(seconds uint32) (live, account bool) {
+	c.ticks++
+	c.sinceLive++
+	if c.sinceLive >= seconds {
+		c.sinceLive = 0
+		live = true
+	}
+	return live, c.ticks%3 == 0
+}
+
+// The local sing-box poll remains at 1 Hz. Keep the original three-second
+// accounting checks, retries and checkpoints independent of viewer activity.
 func (a *Agent) trafficReportLoop(ctx context.Context) {
-	ticker := time.NewTicker(3 * time.Second)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	var clock trafficClock
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			a.reportTrafficAt(now, false)
-			a.traffic.checkpoint(now, a.client.activeSession.Load() != 0)
+			live, account := clock.tick(a.client.liveSeconds.Load())
+			if live || account {
+				a.sendTraffic(now, false, live, account)
+			}
+			if account {
+				a.traffic.checkpoint(now, a.client.activeSession.Load() != 0)
+			}
 		}
 	}
 }
@@ -107,16 +123,29 @@ func (a *Agent) reportTraffic() {
 	a.reportTrafficAt(time.Now(), false)
 }
 func (a *Agent) reportTrafficAt(now time.Time, reconnect bool) {
+	a.sendTraffic(now, reconnect, true, true)
+}
+
+func (a *Agent) sendTraffic(now time.Time, reconnect, live, account bool) {
 	session := a.client.activeSession.Load()
 	if session == 0 || !a.trafficReportInFlight.CompareAndSwap(false, true) {
 		return
 	}
-	snap := a.traffic.scheduledSnapshot(now, a.reportBatchInterval, reconnect)
-	if snap == nil {
+	var snap *protocol.TrafficSnapshot
+	if account {
+		snap = a.traffic.scheduledSnapshot(now, a.reportBatchInterval, reconnect)
+	} else {
+		snap = a.traffic.liveSnapshot()
+	}
+	if snap == nil || (!live && snap.Report == nil) {
 		a.trafficReportInFlight.Store(false)
 		return
 	}
-	if !a.client.sendSessionEvent(session, protocol.EvtTraffic, protocol.TrafficEvt{Traffic: snap, Host: a.host.sample(time.Second)}, func(_ bool) {
+	event := protocol.TrafficEvt{Traffic: snap, AccountingOnly: !live}
+	if live {
+		event.Host = a.host.sample(0)
+	}
+	if !a.client.sendSessionEvent(session, protocol.EvtTraffic, event, func(_ bool) {
 		// A socket receipt only releases the queue slot. The batch is retained
 		// until a matching traffic_ack confirms database commit on the panel.
 		a.trafficReportInFlight.Store(false)
@@ -132,6 +161,7 @@ func (a *Agent) register() protocol.RegisterEvt {
 	si := CollectSysInfo(ctx)
 	ipv4, ipv6 := DetectPublicIPs(ctx)
 	return protocol.RegisterEvt{
+		AdaptiveTraffic:  true,
 		AgentVersion:     a.cfg.AgentVersion,
 		Hostname:         si.Hostname,
 		OS:               si.OS,
@@ -189,7 +219,7 @@ func (a *Agent) heartbeat() protocol.HeartbeatEvt {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, ver := DetectVersion(ctx)
-	host := a.host.sample(5 * time.Second)
+	host := a.host.sample(12 * time.Second)
 	event := protocol.HeartbeatEvt{
 		Host:           host,
 		TS:             time.Now().Unix(),

@@ -114,21 +114,21 @@ func TestHostLiveSQLBudget(t *testing.T) {
 	}
 	send(0)
 	counter.statements = nil
-	for i := 3; i < 60; i += 3 {
+	for i := 1; i < 60; i++ {
 		send(i)
 	}
 	if len(counter.statements) != 0 {
 		t.Fatalf("live samples issued SQL: %v", counter.statements)
 	}
-	snap := h.currentHost(srv.ID, now.Add(57*time.Second))
-	if snap.Cycle.Host.Upload != 570 || snap.Rate.Download != 20 || snap.ResetDay != 12 {
+	snap := h.currentHost(srv.ID, now.Add(59*time.Second))
+	if snap.Cycle.Host.Upload != 590 || snap.Rate.Download != 20 || snap.ResetDay != 12 {
 		t.Fatal(snap)
 	}
 	send(60)
 	if len(counter.statements) != 1 || !strings.HasPrefix(counter.statements[0], "UPDATE") {
 		t.Fatalf("checkpoint: %v", counter.statements)
 	}
-	if snap.Cycle.Host.Upload != 570 {
+	if snap.Cycle.Host.Upload != 590 {
 		t.Fatal("queued sample mutated")
 	}
 	send(63)
@@ -143,6 +143,67 @@ func TestHostLiveSQLBudget(t *testing.T) {
 	if err != nil || cycle.Host == nil || cycle.Host.Upload != 660 {
 		t.Fatalf("disconnect checkpoint: %+v %v", cycle, err)
 	}
+}
+
+func TestAdaptiveHostTrafficTotals(t *testing.T) {
+	db := testDB(t)
+	var meter hostMeter
+	start := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	for _, ms := range []int{0, 10000, 10980, 12000, 22000} {
+		n := uint64(ms + 500)
+		rate, err := meter.record(db, 1, &protocol.HostMetrics{
+			BootID: "boot", Interfaces: map[string]protocol.InterfaceBytes{"eth0": {Upload: n, Download: 2 * n}},
+		}, start.Add(time.Duration(ms)*time.Millisecond))
+		if err != nil || (ms > 0 && (rate == nil || rate.Upload != 1000 || rate.Download != 2000)) {
+			t.Fatalf("at %d ms: rate=%+v err=%v", ms, rate, err)
+		}
+	}
+	if used := meter.cycle().Host; used.Upload != 22000 || used.Download != 44000 {
+		t.Fatalf("incorrect totals after interval switches: %+v", used)
+	}
+}
+
+func TestAdaptiveTrafficViewers(t *testing.T) {
+	f := liveSetup(t, nil)
+	h := f.a.hub
+	register := func(id uint) *agentConn {
+		ac := h.register(id, "", nil)
+		h.onRegister(ac, protocol.RegisterEvt{AdaptiveTraffic: true})
+		return ac
+	}
+	expect := func(ac *agentConn, watching bool) {
+		t.Helper()
+		select {
+		case env := <-ac.send:
+			var view protocol.TrafficView
+			if env.Type != protocol.EvtTrafficView || env.Decode(&view) != nil || view.Watching != watching {
+				t.Fatalf("server %d expected watching=%v, got %+v", ac.serverID, watching, env)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("server %d missing watching=%v", ac.serverID, watching)
+		}
+	}
+	one, two := register(1), register(2)
+	expect(one, false)
+	expect(two, false)
+	c := f.login(t, trafficTopic)
+	readLive(t, c, "traffic_backlog")
+	expect(one, true)
+	sub, _ := h.live.subscribe(1)
+	if err := c.WriteJSON(liveControl{Type: "subscribe", Subscriptions: []liveTopic{{Topic: "server_traffic", ServerID: 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	readLive(t, c, "traffic_backlog")
+	expect(two, true)
+	if len(one.send) != 0 {
+		t.Fatal("SSE viewer still watching")
+	}
+	h.live.unsubscribe(1, sub)
+	expect(one, false)
+	two = register(2)
+	expect(two, true)
+	c.Close()
+	expect(two, false)
 }
 
 func TestHostWebSocketAndLegacyHeartbeat(t *testing.T) {

@@ -64,7 +64,9 @@ function send(type: 'auth' | 'reauth' | 'subscribe') {
     sent = useAuth.getState().token ?? ''
     awaitingAuth.push(sent)
   }
-  const subscriptions = topics()
+  // Background tabs release high-frequency telemetry immediately. Keep
+  // summary and log subscriptions during the normal disconnect grace period.
+  const subscriptions = topics().filter(t => !document.hidden || t.topic !== 'server_traffic')
   const key = JSON.stringify(subscriptions)
   if (type === 'subscribe' && key === sentTopics) return
   sentTopics = key
@@ -193,7 +195,14 @@ function connect() {
 }
 function resume() {
   window.clearTimeout(hidden)
+  if (sentTopics) send('subscribe')
   if (document.hidden) {
+    if (state.fallback) {
+      paused = true
+      disconnect()
+      stopPolling()
+      return
+    }
     hidden = window.setTimeout(() => { paused = true; disconnect(); stopPolling() }, 30_000)
     return
   }

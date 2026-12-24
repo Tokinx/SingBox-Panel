@@ -87,6 +87,18 @@ it('shares subscriptions and applies order, deletions and a fresh snapshot after
   layout.unmount()
   expect(sockets[1].readyState).toBe(3)
 })
+it('releases live telemetry while hidden without dropping the summary socket', async () => {
+  await startSession()
+  renderHook(useServersSummary)
+  renderHook(() => useServerLive('server_traffic', 2, true, vi.fn()))
+  const ws = sockets[0]
+  act(() => { ws.open(); ws.emit('auth_ok'); visibility(true) })
+  expect(ws.sent[ws.sent.length - 1].subscriptions).toEqual([{ topic: 'servers_summary' }])
+  act(() => visibility(false))
+  expect(ws.sent[ws.sent.length - 1].subscriptions).toContainEqual({ topic: 'server_traffic', server_id: 2 })
+  expect(sockets).toHaveLength(1)
+})
+
 it('pauses after 30s hidden and resumes on visibility', async () => {
   await startSession()
   renderHook(useServersSummary)

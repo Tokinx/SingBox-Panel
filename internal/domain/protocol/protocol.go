@@ -31,6 +31,7 @@ const (
 	CmdUninstallSingbox MessageType = "uninstall_singbox"
 	CmdUninstallAgent   MessageType = "uninstall_agent"
 	EvtTrafficAck       MessageType = "traffic_ack"
+	EvtTrafficView      MessageType = "traffic_view"
 
 	// Agent -> Panel events.
 	EvtRegister      MessageType = "register"
@@ -155,6 +156,7 @@ type LogsData struct {
 
 // RegisterEvt is sent immediately after the WS handshake authenticates.
 type RegisterEvt struct {
+	AdaptiveTraffic  bool   `json:"adaptive_traffic,omitempty"`
 	AgentVersion     string `json:"agent_version"`
 	Hostname         string `json:"hostname"`
 	OS               string `json:"os"`
@@ -332,11 +334,16 @@ type LogEvt struct {
 
 // ---- New payloads: traffic / progress / log streaming ----
 
-// TrafficEvt is a high-frequency traffic snapshot sent independently of the
-// heartbeat, allowing 2-3s reporting without bloating the heartbeat payload.
+// TrafficView controls live telemetry only. Accounting runs independently.
+type TrafficView struct {
+	Watching bool `json:"watching"`
+}
+
+// TrafficEvt carries a live sample, a durable accounting batch, or both.
 type TrafficEvt struct {
-	Host    *HostMetrics     `json:"host,omitempty"`
-	Traffic *TrafficSnapshot `json:"traffic,omitempty"`
+	AccountingOnly bool             `json:"accounting_only,omitempty"`
+	Host           *HostMetrics     `json:"host,omitempty"`
+	Traffic        *TrafficSnapshot `json:"traffic,omitempty"`
 }
 
 // ProgressEvt is sent during long operations (install, self-update) so the

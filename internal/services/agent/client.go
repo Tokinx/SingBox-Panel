@@ -61,6 +61,7 @@ type Client struct {
 	send          chan sessionEnvelope
 	nextSession   atomic.Uint64
 	activeSession atomic.Uint64
+	liveSeconds   atomic.Uint32
 	// eventMu makes non-blocking event enqueue atomic with session shutdown,
 	// so receipt-bearing events cannot arrive after the disconnect drain.
 	eventMu sync.Mutex
@@ -376,6 +377,7 @@ func (c *Client) connectOnce(ctx context.Context) (time.Duration, error) {
 	if c.OnServerIdentity != nil {
 		c.OnServerIdentity(strings.Join(resp.Header.Values("X-SingBox-Panel-Server-ID"), ","))
 	}
+	c.liveSeconds.Store(3) // Compatibility until the panel negotiates adaptive telemetry.
 	c.activeSession.Store(session)
 	if c.OnConnected != nil {
 		c.OnConnected()
@@ -426,6 +428,17 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 
 		var env protocol.Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
+			continue
+		}
+		if env.Type == protocol.EvtTrafficView {
+			var view protocol.TrafficView
+			if env.Decode(&view) == nil {
+				if view.Watching {
+					c.liveSeconds.Store(1)
+				} else {
+					c.liveSeconds.Store(10)
+				}
+			}
 			continue
 		}
 		if env.Type == protocol.EvtTrafficAck {

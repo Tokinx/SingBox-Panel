@@ -29,11 +29,12 @@ const (
 
 // Hub tracks live agent connections and brokers request/response commands.
 type Hub struct {
-	db    *gorm.DB
-	conns map[uint]*agentConn
-	mu    sync.RWMutex
-	live  *liveHub
-	state *keyedMutex[uint]
+	db      *gorm.DB
+	conns   map[uint]*agentConn
+	viewers map[uint]int
+	mu      sync.RWMutex
+	live    *liveHub
+	state   *keyedMutex[uint]
 	// traffic buffers per-minute history and writes it in batches.
 	traffic *trafficWriter
 
@@ -50,7 +51,9 @@ type Hub struct {
 
 // NewHub builds a Hub bound to a database.
 func NewHub(db *gorm.DB) *Hub {
-	return &Hub{db: db, conns: map[uint]*agentConn{}, live: newLiveHub(), state: newKeyedMutex[uint](), traffic: newTrafficWriter(db)}
+	h := &Hub{db: db, viewers: make(map[uint]int), conns: map[uint]*agentConn{}, live: newLiveHub(), state: newKeyedMutex[uint](), traffic: newTrafficWriter(db)}
+	h.live.changeViewers = h.changeViewers
+	return h
 }
 
 // agentConn is one live agent WebSocket connection.
@@ -62,6 +65,9 @@ type agentConn struct {
 	hub      *Hub
 	done     chan struct{}
 	stopped  chan struct{}
+
+	// Protected by Hub.mu, alongside the per-server viewer count.
+	adaptive, viewSent, watching bool
 
 	mu   sync.Mutex
 	host *hostStatus
@@ -76,6 +82,37 @@ type agentConn struct {
 	trafficAt     time.Time
 	pending       map[string]chan protocol.CommandResultEvt
 	closed        bool
+}
+
+// Never block a subscriber on agent I/O. A full send queue is retried at
+// the next heartbeat, with the latest state rather than a stale transition.
+func (h *Hub) syncViewLocked(ac *agentConn) {
+	if ac == nil || !ac.adaptive {
+		return
+	}
+	watching := h.viewers[ac.serverID] > 0
+	if ac.viewSent && ac.watching == watching {
+		return
+	}
+	env, err := protocol.NewEnvelope(protocol.EvtTrafficView, "", protocol.TrafficView{Watching: watching})
+	if err != nil {
+		return
+	}
+	select {
+	case ac.send <- env:
+		ac.viewSent, ac.watching = true, watching
+	default:
+	}
+}
+
+func (h *Hub) changeViewers(id uint, delta int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.viewers[id] += delta
+	if h.viewers[id] <= 0 {
+		delete(h.viewers, id)
+	}
+	h.syncViewLocked(h.conns[id])
 }
 
 // register installs a connection for a server, displacing any previous one.
@@ -393,6 +430,9 @@ func (h *Hub) handleEvent(ac *agentConn, env protocol.Envelope) {
 					} // the Agent will retry an unacknowledged batch
 				}
 			}
+			if e.AccountingOnly {
+				return
+			}
 			// The live stream only needs node and port data; per-user deltas
 			// stay out of its in-memory backlog.
 			live := *e.Traffic
@@ -425,6 +465,10 @@ func (h *Hub) onRegister(ac *agentConn, e protocol.RegisterEvt) {
 		return
 	}
 	serverID := ac.serverID
+	h.mu.Lock()
+	ac.adaptive = e.AdaptiveTraffic
+	h.syncViewLocked(ac)
+	h.mu.Unlock()
 	now := time.Now()
 	updates := map[string]any{
 		"online":            true,
@@ -512,6 +556,9 @@ func (h *Hub) onHeartbeat(ac *agentConn, e protocol.HeartbeatEvt) {
 	}
 	serverID := ac.serverID
 	now := time.Now()
+	h.mu.Lock()
+	h.syncViewLocked(ac)
+	h.mu.Unlock()
 	if now.Sub(ac.lastHostPush) > 15*time.Second {
 		// Compatibility with agents that only attach metrics to heartbeats.
 		if e.Host != nil {

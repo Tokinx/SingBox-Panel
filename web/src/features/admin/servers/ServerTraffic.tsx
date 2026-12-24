@@ -376,16 +376,19 @@ export const TrafficTrend = memo(function TrafficTrend({
     }
 
     const max = Math.max(1, ...points.flatMap((p) => [valueFor(p, 'upload'), valueFor(p, 'download')]))
-    const x = (index: number) => left + (points.length <= 1 ? chartWidth / 2 : (index / (points.length - 1)) * chartWidth)
+    // Idle samples are ten seconds apart, live samples one second apart.
+    const times = points.map(p => Date.parse(p.time))
+    const span = times[times.length - 1] - times[0]
+    const x = (index: number) => left + chartWidth * (span > 0 ? (times[index] - times[0]) / span : 0.5)
     const y = (value: number) => top + chartHeight - (value / max) * chartHeight
     const line = (key: 'upload' | 'download') =>
       points.map((point, index) => `${x(index)},${y(valueFor(point, key))}`).join(' ')
-    const labels = distinctLabelIndices.map((index) => ({
-      index,
-      x: x(index),
-      anchor: 'middle' as const,
-      text: pointLabel(points[index].time, range),
-    }))
+    const labels = distinctLabelIndices.map((index, i) => {
+      const ratio = i / Math.max(1, distinctLabelIndices.length - 1)
+      const time = span > 0 ? new Date(times[0] + span * ratio).toISOString() : points[index].time
+      return { index, x: left + chartWidth * (span > 0 ? ratio : 0.5),
+        anchor: 'middle' as const, text: pointLabel(time, range) }
+    })
     const gridLines = [0, 0.25, 0.5, 0.75, 1].map((ratio) => ({
       key: ratio,
       y: top + chartHeight * ratio,
@@ -421,9 +424,12 @@ export const TrafficTrend = memo(function TrafficTrend({
       return
     }
     const plotX = ((clientX - rect.left) / rect.width) * width
-    const raw = ((plotX - left) / chartWidth) * (points.length - 1)
-    setHoveredIndex(Math.max(0, Math.min(points.length - 1, Math.round(raw))))
-  }, [mode, hasUsagePlotArea, points.length, width, height, left, chartWidth])
+    let nearest = 0
+    for (let i = 1; i < points.length; i++) {
+      if (Math.abs(chart.x(i) - plotX) < Math.abs(chart.x(nearest) - plotX)) nearest = i
+    }
+    setHoveredIndex(nearest)
+  }, [mode, hasUsagePlotArea, points.length, width, height, left, chartWidth, chart])
 
   const handleTouch = useCallback((event: TouchEvent<SVGSVGElement>) => {
     const touch = event.touches[0]
@@ -549,6 +555,9 @@ export const TrafficTrend = memo(function TrafficTrend({
   )
 })
 
+// Keep roughly five minutes on screen across mixed 1s and 10s samples.
+const LIVE_WINDOW_SECONDS = 300
+
 // Share one server subscription. Only proxy samples belong in the rolling chart.
 const LiveChart = memo(function LiveChart({ serverId, onHost }: {
   serverId: number
@@ -578,7 +587,8 @@ const LiveChart = memo(function LiveChart({ serverId, onHost }: {
     setClock(receivedAt)
     setSample({ point, sampledAt: receivedAt - age })
     setLivePoints((prev) => {
-      const next = prev.length >= 100 ? prev.slice(prev.length - 99) : prev.slice()
+      const next = prev.slice(1 - LIVE_WINDOW_SECONDS).filter(p =>
+        p.time < point.time && Date.parse(p.time) > msg.ts - LIVE_WINDOW_SECONDS * 1000)
       next.push(point)
       return next
     })
@@ -587,7 +597,7 @@ const LiveChart = memo(function LiveChart({ serverId, onHost }: {
   const { connected } = useServerLive('server_traffic', serverId, true, onSSEMessage)
 
   useEffect(() => {
-    const timer = setInterval(() => setClock(performance.now()), 3000)
+    const timer = setInterval(() => setClock(performance.now()), 1000)
     return () => clearInterval(timer)
   }, [])
 
@@ -601,7 +611,7 @@ const LiveChart = memo(function LiveChart({ serverId, onHost }: {
         const last = points[points.length - 1]
         if (!last || (last.upload_rate === 0 && last.download_rate === 0)) return points
         const zeroTime = new Date(Date.parse(sample.point.time) + elapsed)
-        return [...points.slice(-99), {
+        return [...points.slice(1 - LIVE_WINDOW_SECONDS), {
           // Keep synthetic points in the server's UTC coordinate system, and
           // do not replace the real sample's freshness baseline with them.
           time: Number.isNaN(zeroTime.getTime()) ? sample.point.time : zeroTime.toISOString(),
@@ -622,7 +632,7 @@ const LiveChart = memo(function LiveChart({ serverId, onHost }: {
         <b>↓ {rate(fresh ? sample.point.download_rate : 0)}</b>
         <b>{connected ? `↑ ${rate(fresh ? sample.point.upload_rate : 0)}` : '连接中…'}</b>
       </div>
-      <TrafficTrend points={livePoints} range="15m" stepSeconds={3} mode="rate" />
+      <TrafficTrend points={livePoints} range="15m" stepSeconds={1} mode="rate" />
     </section>
   )
 })

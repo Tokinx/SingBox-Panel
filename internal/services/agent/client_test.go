@@ -17,6 +17,36 @@ import (
 	"github.com/tokinx/singbox-panel/internal/domain/protocol"
 )
 
+func TestAdaptiveTrafficSession(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	modes := make(chan uint32, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if seconds := <-modes; seconds != 3 {
+			env, err := protocol.NewEnvelope(protocol.EvtTrafficView, "", protocol.TrafficView{Watching: seconds == 1})
+			if err != nil || conn.WriteJSON(env) != nil {
+				t.Error("could not send traffic view")
+			}
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "test", false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, want := range []uint32{10, 1, 3} {
+		modes <- want
+		_, _ = client.connectOnce(ctx)
+		if got := client.liveSeconds.Load(); got != want {
+			t.Fatalf("live interval = %d, want %d", got, want)
+		}
+	}
+}
+
 func TestPreferredIPFamilyAlwaysChoosesIPv4WhenAvailable(t *testing.T) {
 	network, addrs := preferredIPFamily([]netip.Addr{
 		netip.MustParseAddr("2001:db8::1"),
