@@ -155,7 +155,7 @@ export default function Servers() {
     submitLock.current = true
     setSaving(true)
     try {
-      const v = normalizeServerFormValues(await form.validateFields())
+      const v = normalizeServerFormValues(await form.validateFields(), editing)
       if (editing) {
         await updateServer(editing.id, v)
         message.success('已保存')

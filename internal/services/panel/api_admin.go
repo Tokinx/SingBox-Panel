@@ -177,7 +177,27 @@ func (a *App) serverLogs(c *gin.Context) {
 
 // ---------- servers ----------
 
+type serverTrafficSettings struct {
+	TrafficQuota *uint64 `json:"traffic_quota"`
+	TrafficMode  *string `json:"traffic_mode"`
+}
+
+func (s serverTrafficSettings) valid() bool {
+	if s.TrafficQuota != nil && *s.TrafficQuota > 1<<53-1 {
+		return false
+	}
+	if s.TrafficMode == nil {
+		return true
+	}
+	switch *s.TrafficMode {
+	case "both", "upload", "download", "max":
+		return true
+	}
+	return false
+}
+
 type serverReq struct {
+	serverTrafficSettings
 	Name            string  `json:"name"`
 	Address         string  `json:"address"`
 	IPv6Mode        string  `json:"ipv6_mode"`
@@ -189,6 +209,7 @@ type serverReq struct {
 }
 
 type serverUpdateReq struct {
+	serverTrafficSettings
 	Name            *string `json:"name"`
 	Address         *string `json:"address"`
 	IPv6Mode        *string `json:"ipv6_mode"`
@@ -322,6 +343,16 @@ func (a *App) createServer(c *gin.Context) {
 		ExpiresOn:       expiresOn,
 		TrafficResetDay: resetDay,
 	}
+	if !req.serverTrafficSettings.valid() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "流量额度或计算方式无效"})
+		return
+	}
+	if req.TrafficQuota != nil {
+		srv.TrafficQuota = *req.TrafficQuota
+	}
+	if req.TrafficMode != nil {
+		srv.TrafficMode = *req.TrafficMode
+	}
 	if err := a.db.Create(srv).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -452,6 +483,16 @@ func (a *App) updateServer(c *gin.Context) {
 			updates["traffic_reset_day"] = day
 		}
 		updates["expires_on"] = *req.ExpiresOn
+	}
+	if !req.serverTrafficSettings.valid() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "流量额度或计算方式无效"})
+		return
+	}
+	if req.TrafficQuota != nil {
+		updates["traffic_quota"] = *req.TrafficQuota
+	}
+	if req.TrafficMode != nil {
+		updates["traffic_mode"] = *req.TrafficMode
 	}
 	if req.TrafficResetDay != nil {
 		if !validTrafficResetDay(*req.TrafficResetDay) {

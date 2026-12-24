@@ -639,7 +639,15 @@ export function HostUsage({ server, cycle, host }: {
 }) {
   const speed = host?.rate
   const bytes = cycle?.host
-  const sum = bytes ? bytes.download + bytes.upload : 0
+  const download = bytes?.download ?? 0
+  const upload = bytes?.upload ?? 0
+  const mode = server?.traffic_mode ?? 'both'
+  const used = { both: download + upload, upload, download, max: Math.max(upload, download) }[mode]
+  const modeLabel = { both: '双向', upload: '仅上传', download: '仅下载', max: '取较大值' }[mode]
+  const startDay = cycle?.start.slice(0, 10)
+  const firstDay = cycle?.host_first_day
+  const quota = server?.traffic_quota ?? 0
+  const percent = quota > 0 ? used / quota * 100 : 0
   return (
     <section className="ui-card tr-summary-panel" aria-label="整机网卡">
       <header>
@@ -649,22 +657,30 @@ export function HostUsage({ server, cycle, host }: {
             <ServerAddressTags server={server} />
           </TooltipProvider>}
         </div>
-        {cycle && <span>{cycle.start.slice(0, 10)} 起</span>}
+        {startDay && <span>
+          {firstDay && firstDay > startDay
+            ? `账期 ${startDay.slice(5)} 起 · ${firstDay.slice(5)} 起采集`
+            : `账期 ${startDay} 起`}
+        </span>}
       </header>
       <div className="tr-host-usage">
         <div className="tr-total">
-          <strong>{bytes ? formatBytes(sum) : '—'}</strong>
-          <span>{bytes ? '本期累计' : '暂无网卡数据'}</span>
+          <strong>{bytes ? formatBytes(used) : '—'}</strong>
+          <span>{!bytes ? '暂无网卡数据' : quota > 0
+            ? `/ ${formatBytes(quota)} · ${modeLabel} · ${used > quota ? '已超额' : percent.toFixed(1) + '%'}`
+            : `本期累计 · ${modeLabel}`}</span>
           {host && <div className="tr-sockets" role="group" aria-label="整机套接字">
             <span>TCP <b>{host.tcp ?? '—'}</b></span>
             <span>UDP <b>{host.udp ?? '—'}</b></span>
           </div>}
         </div>
         <div className="tr-split" aria-hidden="true">
-          {bytes && sum > 0 && <>
-            <i style={{ flexGrow: bytes.download / sum }} />
-            <i style={{ flexGrow: bytes.upload / sum }} />
-          </>}
+          {bytes && (quota > 0
+            ? <i className="tr-quota" style={{ width: `${Math.min(100, percent)}%` }} />
+            : download + upload > 0 && <>
+              <i style={{ flexGrow: download }} />
+              <i style={{ flexGrow: upload }} />
+            </>)}
         </div>
         <div className="tr-directions">
           {TRAFFIC_SERIES.map(({ key, label }) => (

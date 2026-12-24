@@ -927,7 +927,7 @@ export default function ServerDetail() {
     serverEditLockRef.current = true
     setServerEditSaving(true)
     try {
-      const values = normalizeServerFormValues(await serverEditForm.validateFields())
+      const values = normalizeServerFormValues(await serverEditForm.validateFields(), server)
       await updateServer(targetSID, values)
       if (currentSIDRef.current !== targetSID) return
       message.success('已保存')

@@ -135,10 +135,11 @@ func recordHostTraffic(db *gorm.DB, id uint, m *protocol.HostMetrics, now time.T
 }
 
 type serverCycle struct {
-	Start time.Time                `json:"start"`
-	Next  time.Time                `json:"next"`
-	Host  *protocol.InterfaceBytes `json:"host,omitempty"`
-	Proxy *protocol.InterfaceBytes `json:"proxy,omitempty"`
+	HostFirstDay string                   `json:"host_first_day,omitempty"`
+	Start        time.Time                `json:"start"`
+	Next         time.Time                `json:"next"`
+	Host         *protocol.InterfaceBytes `json:"host,omitempty"`
+	Proxy        *protocol.InterfaceBytes `json:"proxy,omitempty"`
 }
 
 func serverCycleUsage(db *gorm.DB, id uint, now time.Time, day int) (*serverCycle, error) {
@@ -148,12 +149,17 @@ func serverCycleUsage(db *gorm.DB, id uint, now time.Time, day int) (*serverCycl
 		var sum struct {
 			Upload, Download uint64
 			Samples          int64
+			FirstDay         string
 		}
 		q := db.Model(&model.HostTrafficDay{})
-		if !host {
+		columns := "COALESCE(SUM(upload),0) AS upload, COALESCE(SUM(download),0) AS download, COUNT(*) AS samples"
+		if host {
+			// The daily buckets are stored at UTC midnight, not at the exact first sample time.
+			columns += ", substr(MIN(bucket), 1, 10) AS first_day"
+		} else {
 			q = db.Model(&model.TrafficHourly{}).Where("inbound_id = ?", 0)
 		}
-		err := q.Select("COALESCE(SUM(upload),0) AS upload, COALESCE(SUM(download),0) AS download, COUNT(*) AS samples").
+		err := q.Select(columns).
 			Where("server_id = ? AND bucket >= ? AND bucket <= ?", id, start, now.UTC()).Scan(&sum).Error
 		if err != nil {
 			return nil, err
@@ -164,6 +170,7 @@ func serverCycleUsage(db *gorm.DB, id uint, now time.Time, day int) (*serverCycl
 		total := &protocol.InterfaceBytes{Upload: sum.Upload, Download: sum.Download}
 		if host {
 			cycle.Host = total
+			cycle.HostFirstDay = sum.FirstDay
 		} else {
 			cycle.Proxy = total
 		}

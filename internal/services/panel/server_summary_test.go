@@ -63,7 +63,7 @@ func TestServersSummaryBudget(t *testing.T) {
 			}
 			continue
 		}
-		if counter.queries != 3 || w.Body.Len() > 30000 || len(out.Servers[0]) != 25 || out.Servers[0]["expires_on"] != "2028-02-29" || out.Users != 2 || out.Servers[0]["traffic_upload_rate"] != float64(0) {
+		if counter.queries != 3 || w.Body.Len() > 30000 || len(out.Servers[0]) != 27 || out.Servers[0]["traffic_mode"] != "both" || out.Servers[0]["traffic_quota"] != float64(0) || out.Servers[0]["expires_on"] != "2028-02-29" || out.Users != 2 || out.Servers[0]["traffic_upload_rate"] != float64(0) {
 			t.Fatal(out.Users, out.Servers[0])
 		}
 	}

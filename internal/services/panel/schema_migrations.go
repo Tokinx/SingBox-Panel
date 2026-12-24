@@ -435,6 +435,11 @@ var applicationMigrations = []schemaMigration{
 		name:    "daily host interface traffic",
 		up:      func(tx *gorm.DB) error { return tx.AutoMigrate(&model.HostTrafficDay{}) },
 	},
+	{
+		version: 45,
+		name:    "server host traffic calculation mode",
+		up:      func(tx *gorm.DB) error { return tx.AutoMigrate(&model.Server{}) },
+	},
 }
 
 func migratePortForwards(db *gorm.DB) error {

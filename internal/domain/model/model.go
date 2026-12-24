@@ -199,9 +199,9 @@ type Server struct {
 	TrafficUpdatedAt      *time.Time `json:"traffic_updated_at"`
 	TrafficRemoteUpload   uint64     `json:"-"`
 	TrafficRemoteDownload uint64     `json:"-"`
-	// TrafficQuota is a retained, unused provider-quota column. The panel
-	// measures sing-box traffic, not the host's provider meter.
-	TrafficQuota uint64 `gorm:"not null;default:0" json:"-"`
+	// TrafficQuota is the monthly host allowance in bytes. Zero means unlimited.
+	TrafficQuota uint64 `gorm:"not null;default:0" json:"traffic_quota"`
+	TrafficMode  string `gorm:"size:12;not null;default:both" json:"traffic_mode"`
 	ExpiresOn    string `gorm:"size:10" json:"expires_on"` // UTC calendar date, informational only
 	// TrafficResetDay starts each monthly statistics cycle at 00:00 UTC.
 	// Days absent from a month are clamped to that month's final day.

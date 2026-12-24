@@ -113,6 +113,8 @@ interface ServerBody {
   remark?: string
   expires_on?: string
   traffic_reset_day?: number
+  traffic_quota?: number
+  traffic_mode?: Server['traffic_mode']
 }
 export const listServers = (signal?: AbortSignal) =>
   http.get<{ servers: Server[]; latest_agent_version: string }>('/api/admin/servers', { signal }).then((r) => r.data.servers)

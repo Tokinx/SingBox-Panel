@@ -198,3 +198,37 @@ func TestServerTrafficResetDayUpdateAndDefault24Hours(t *testing.T) {
 		t.Fatalf("history range included pre-reset traffic: %+v", result)
 	}
 }
+
+func TestServerHostTrafficSettings(t *testing.T) {
+	db := testDB(t)
+	app := &App{db: db, serverOperations: newKeyedMutex[uint]()}
+	router := gin.New()
+	router.POST("/servers", app.createServer)
+	router.PUT("/servers/:id", app.updateServer)
+	res := serveJSONRequest(t, router, http.MethodPost, "/servers", `{"name":"quota","traffic_quota":10737418240,"traffic_mode":"upload"}`)
+	if res.Code != 200 {
+		t.Fatal(res.Body.String())
+	}
+	var srv model.Server
+	if err := db.First(&srv).Error; err != nil || srv.TrafficQuota != 10<<30 || srv.TrafficMode != "upload" {
+		t.Fatalf("create: %d %s %v", srv.TrafficQuota, srv.TrafficMode, err)
+	}
+	for _, tc := range []struct {
+		body  string
+		code  int
+		quota uint64
+		mode  string
+	}{
+		{`{"remark":"test"}`, 200, 10 << 30, "upload"},
+		{`{"traffic_mode":"bad","traffic_quota":0}`, 400, 10 << 30, "upload"},
+		{`{"traffic_quota":-1}`, 400, 10 << 30, "upload"},
+		{`{"traffic_quota":9007199254740992}`, 400, 10 << 30, "upload"},
+		{`{"traffic_mode":"max"}`, 200, 10 << 30, "max"},
+		{`{"traffic_quota":0,"traffic_mode":"download"}`, 200, 0, "download"},
+	} {
+		res := serveJSONRequest(t, router, http.MethodPut, fmt.Sprintf("/servers/%d", srv.ID), tc.body)
+		if res.Code != tc.code || db.First(&srv, srv.ID).Error != nil || srv.TrafficQuota != tc.quota || srv.TrafficMode != tc.mode {
+			t.Fatalf("%s: %d %s, got %d/%s", tc.body, res.Code, res.Body.String(), srv.TrafficQuota, srv.TrafficMode)
+		}
+	}
+}

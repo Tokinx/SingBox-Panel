@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react'
-import { Form, Input, Modal, Segmented, Select, Table, type FormInstance } from '../../../ui'
+import { Form, Input, InputNumber, Modal, Select, Table, type FormInstance } from '../../../ui'
 import type { ImportSummary } from '../../../api'
 import type { ServerSummary as Server } from '../../../types'
 import { formatForwardNetwork } from './ForwardForm'
@@ -200,31 +200,42 @@ export function InstallSingboxModal({
   )
 }
 
+const GB = 1024 ** 3
+
 export function serverFormInitialValues(server?: Server | null) {
   return {
     name: server?.name ?? '',
     address: server?.address ?? '',
-    ipv6_mode: server?.ipv6_mode || 'off',
-    address_v6: server?.address_v6 ?? '',
+    address_v6: server?.ipv6_mode === 'custom' ? server.address_v6 ?? '' : '',
     remark: server?.remark ?? '',
     expires_on: server?.expires_on ?? '',
     traffic_reset_day: server?.traffic_reset_day ?? 1,
+    traffic_quota_gb: server?.traffic_quota ? server.traffic_quota / GB : null,
+    traffic_mode: server?.traffic_mode ?? 'both',
   }
 }
 
 export function normalizeServerFormValues(values: {
   name: string
   address?: string
-  ipv6_mode?: string
   address_v6?: string
   remark?: string
   expires_on?: string
   traffic_reset_day?: number
-}) {
+  traffic_quota_gb?: number | null
+  traffic_mode?: Server['traffic_mode']
+}, server?: Server | null) {
+  const { traffic_quota_gb, ...fields } = values
+  const address = values.address?.trim() ?? ''
+  const addressV6 = values.address_v6?.trim() ?? ''
+  // Older IPv6-only servers use the detected IPv6 as their primary subscription endpoint.
+  const keepPrimaryV6 = server?.public_ipv6 && !server.ipv6_mode && !server.public_ip && !server.address && !address
   return {
-    ...values,
-    ipv6_mode: values.ipv6_mode === 'off' ? '' : (values.ipv6_mode || ''),
-    address_v6: values.ipv6_mode === 'custom' ? (values.address_v6 ?? '').trim() : (values.address_v6 ?? ''),
+    ...fields,
+    traffic_quota: Math.round((traffic_quota_gb ?? 0) * GB),
+    address,
+    ipv6_mode: addressV6 ? 'custom' : keepPrimaryV6 ? '' : 'auto',
+    address_v6: addressV6,
   }
 }
 
@@ -239,61 +250,62 @@ export function ServerEditModal({
   onCancel: () => void
   onConfirm: () => void
 }) {
-  const ipv6Mode = Form.useWatch('ipv6_mode', form) || 'off'
-  const autoExtra = ipv6Mode === 'auto'
-    ? (server?.public_ipv6
-        ? `当前检测到的公网 IPv6：${server.public_ipv6}`
-        : '开启后将在分配或导出节点时使用 Agent 检测到的公网 IPv6')
-    : undefined
-
   return (
     <Modal
       title={title}
-      width={MODAL_SM}
+      width={MODAL_LG}
       open={open}
       onOk={onConfirm}
       onCancel={onCancel}
       confirmLoading={saving}
     >
-      <Form form={form} layout="vertical" initialValues={serverFormInitialValues(server)}>
-        <Form.Item name="name" label="名称" rules={[{ required: true }]}>
-          <Input placeholder="hk-1" />
-        </Form.Item>
-        <Form.Item name="address" label="连接地址">
-          <Input placeholder="hk.example.com" />
-        </Form.Item>
-        <Form.Item name="ipv6_mode" label="IPv6 入口" extra={autoExtra}>
-          <Segmented
-            aria-label="IPv6 入口"
-            options={[
-              { value: 'off', label: '不启用' },
-              { value: 'auto', label: '自动 IPv6' },
-              { value: 'custom', label: '自定义' },
-            ]}
-          />
-        </Form.Item>
-        {ipv6Mode === 'custom' && (
-          <Form.Item
-            name="address_v6"
-            label="IPv6 连接地址"
-            rules={[{ required: true, message: '请填写 IPv6 域名或 IPv6 地址' }]}
-            extra="可填仅解析 AAAA 的域名或纯 IPv6 地址；填纯 IPv6 时会自动复用主域名作为 TLS SNI"
-          >
-            <Input className="mono" placeholder="v6.example.com 或 2001:db8::1" />
-          </Form.Item>
-        )}
-        <Form.Item name="remark" label="备注">
-          <Input />
-        </Form.Item>
-        <Form.Item name="expires_on" label="服务器到期日期" extra="可选，仅作提醒。选择后自动填入重置日，可再修改。">
-          <Input type="date" max="9999-12-31" onChange={event => {
-            const date = event.target.value
-            if (date) form.setFieldsValue({ traffic_reset_day: Number(date.slice(-2)) })
-          }} />
-        </Form.Item>
-        <Form.Item name="traffic_reset_day" label="流量重置日" extra="每月 UTC 00:00 重置。短月取月末，下月恢复所选日期，历史记录保留。" rules={[{ required: true }]}>
-          <Select options={Array.from({ length: 31 }, (_, index) => ({ value: index + 1, label: `每月 ${index + 1} 日` }))} />
-        </Form.Item>
+      <Form className="fm-form" form={form} layout="vertical" initialValues={serverFormInitialValues(server)}>
+        <div className="fm-grid fm-server-settings">
+          <section>
+            <h3 className="fm-group-title">基本信息</h3>
+            <Form.Item name="name" label="名称" rules={[{ required: true }]}>
+              <Input placeholder="hk-1" />
+            </Form.Item>
+            <Form.Item name="address" label="IPv4 连接地址">
+              <Input placeholder="留空时自动识别" />
+            </Form.Item>
+            <Form.Item name="address_v6" label="IPv6 连接地址">
+              <Input placeholder="留空时自动识别" />
+            </Form.Item>
+            <Form.Item name="remark" label="备注">
+              <Input />
+            </Form.Item>
+          </section>
+          <section>
+            <h3 className="fm-group-title">流量与账期</h3>
+            <Form.Item name="traffic_quota_gb" label="每月流量额度（GB）"
+              rules={[{ validator: (_, value) => {
+                if (value == null || value === 0) return Promise.resolve()
+                const bytes = Math.round(Number(value) * GB)
+                return bytes > 0 && Number.isSafeInteger(bytes) ? Promise.resolve() : Promise.reject(new Error('请输入有效的流量额度'))
+              } }]}
+            >
+              <InputNumber min={0} placeholder="留空或填 0 表示不限量" />
+            </Form.Item>
+            <Form.Item name="traffic_mode" label="计算方式">
+              <Select options={[
+                { value: 'both', label: '双向计费 · 上传 + 下载' },
+                { value: 'upload', label: '单向计费 · 仅上传' },
+                { value: 'download', label: '单向计费 · 仅下载' },
+                { value: 'max', label: '单向计费 · 取较大值' },
+              ]} />
+            </Form.Item>
+            <Form.Item name="expires_on" label="服务器到期日期">
+              <Input type="date" max="9999-12-31" onChange={event => {
+                const date = event.target.value
+                if (date) form.setFieldsValue({ traffic_reset_day: Number(date.slice(-2)) })
+              }} />
+            </Form.Item>
+            <Form.Item name="traffic_reset_day" label="流量重置日" rules={[{ required: true }]}>
+              <Select options={Array.from({ length: 31 }, (_, index) => ({ value: index + 1, label: `每月 ${index + 1} 日` }))} />
+            </Form.Item>
+          </section>
+        </div>
       </Form>
     </Modal>
   )

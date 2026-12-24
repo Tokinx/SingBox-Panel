@@ -13,6 +13,10 @@
 .fm-grid > .fm-full { grid-column: 1 / -1; }
 .fm-form .ui-input-number, .fm-form .ui-select { width: 100%; }
 
+.fm-server-settings { gap: 20px 40px; }
+.fm-server-settings section > .ui-form-item:last-child { margin-bottom: 0; }
+.fm-server-settings .fm-group-title { padding-bottom: 10px; border-bottom: 1px solid var(--console-border); }
+
 /* ---------- Switch rows: label left, switch right ---------- */
 .fm-switches { grid-column: 1 / -1; margin-bottom: 14px; }
 .fm-form .fm-switch.ui-form-item { margin-bottom: 0; }

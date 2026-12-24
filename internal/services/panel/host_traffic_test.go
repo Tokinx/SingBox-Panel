@@ -71,3 +71,22 @@ func TestHostStatusIsConnectionScoped(t *testing.T) {
 		t.Fatal("legacy heartbeat")
 	}
 }
+
+func TestHostUsageSurvivesAgentReconnect(t *testing.T) {
+	db := testDB(t)
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	h := NewHub(db)
+	send := func(ac *agentConn, after time.Duration, n uint64) {
+		h.updateHost(ac, protocol.HeartbeatEvt{Host: &protocol.HostMetrics{
+			BootID: "boot", Interfaces: map[string]protocol.InterfaceBytes{"eth0": {Upload: n, Download: 2 * n}},
+		}}, now.Add(after))
+	}
+	first := &agentConn{serverID: 1}
+	send(first, 0, 1000)
+	send(first, 10*time.Second, 1100)
+	send(&agentConn{serverID: 1}, 2*time.Minute, 1150)
+	cycle, err := serverCycleUsage(db, 1, now.Add(3*time.Minute), 12)
+	if err != nil || cycle.Host == nil || cycle.HostFirstDay != "2026-12-24" || cycle.Host.Upload != 150 || cycle.Host.Download != 300 {
+		t.Fatalf("unexpected host totals after reconnect: %+v %v", cycle, err)
+	}
+}

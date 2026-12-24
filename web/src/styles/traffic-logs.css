@@ -20,7 +20,7 @@
 .tr-total strong { font-size: clamp(28px, 7cqi, 36px); font-weight: 600; color: var(--console-ink); letter-spacing: -.04em; line-height: 1.15; }
 .tr-split, .tr-resource div { display: flex; height: 5px; border-radius: 4px; background: var(--console-selected); overflow: hidden; }
 .tr-split i:first-child, .tr-resource i { background: var(--console-download); }
-.tr-split i:last-child { background: var(--console-upload); }
+.tr-split i + i { background: var(--console-upload); }
 .tr-directions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(20px, 8cqi, 44px); }
 .tr-directions > div { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; white-space: nowrap; }
 .tr-directions span { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; }

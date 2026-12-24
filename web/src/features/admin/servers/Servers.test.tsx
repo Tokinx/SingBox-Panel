@@ -41,6 +41,39 @@ afterEach(() => {
   else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
 })
 
+describe('host billing', () => {
+  it('loads the saved quota and mode and saves decimal GB as bytes', async () => {
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([{ ...server, traffic_quota: 1024 ** 3, traffic_mode: 'upload' }]))
+    render(<MemoryRouter><Servers /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 Frankfurt' }))
+    const input = screen.getByLabelText(/每月流量额度/) as HTMLInputElement
+    expect(input.value).toBe('1')
+    expect(screen.getByText('单向计费 · 仅上传')).toBeTruthy()
+    fireEvent.change(input, { target: { value: '1.5' } })
+    fireEvent.click(screen.getByRole('button', { name: '确定' }))
+    await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({
+      traffic_mode: 'upload', traffic_quota: 1.5 * 1024 ** 3,
+    })))
+  })
+
+  it('distinguishes the first recorded UTC day from the billing start after an upgrade', () => {
+    const cycle = { start: '2026-12-12T00:00:00Z', next: '2027-01-12', host_first_day: '2026-12-24', host: { upload: 0, download: 0 } }
+    render(<HostUsage server={server} cycle={cycle} />)
+    expect(screen.getByText('账期 12-12 起 · 12-24 起采集')).toBeTruthy()
+  })
+
+  it.each([
+    ['both', 3, 5, 8], ['upload', 3, 5, 3], ['download', 3, 5, 5],
+    ['max', 3, 5, 5], ['max', 5, 3, 5],
+  ] as const)('calculates %s with %i up and %i down', (traffic_mode, upload, download, used) => {
+    const cycle = { start: '2026-12-12', next: '2027-01-12', host: { upload, download } }
+    const { container } = render(<HostUsage server={{ ...server, traffic_quota: 6, traffic_mode }} cycle={cycle} />)
+    expect(container.querySelector('.tr-total strong')?.textContent).toBe(used + ' B')
+    expect(container.querySelector('.tr-total span')?.textContent).toContain(used > 6 ? '已超额' : (used / 6 * 100).toFixed(1) + '%')
+    expect(container.querySelector<HTMLElement>('.tr-quota')!.style.width).toBe(Math.min(100, used / 6 * 100) + '%')
+  })
+})
+
 describe('server remarks', () => {
   it('fills the monthly reset day from the expiry date', async () => {
     render(<MemoryRouter><Servers /></MemoryRouter>)
@@ -89,7 +122,7 @@ describe('server remarks', () => {
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'Backup exit' } })
     vi.mocked(getServersSummary).mockResolvedValue(metadata([server]))
     fireEvent.click(screen.getByRole('button', { name: '确定' }))
-    await waitFor(() => expect(createServer).toHaveBeenCalledWith(expect.objectContaining({ remark: 'Backup exit' })))
+    await waitFor(() => expect(createServer).toHaveBeenCalledWith(expect.objectContaining({ remark: 'Backup exit', traffic_mode: 'both', traffic_quota: 0, address: '', address_v6: '', ipv6_mode: 'auto' })))
     await screen.findByText('Backup exit')
   })
 
@@ -302,24 +335,40 @@ describe('server remarks', () => {
     expect(await screen.findByText('server-detail-page')).toBeTruthy()
   })
 
-  it('configures server IPv6 mode in the edit modal', async () => {
-    vi.mocked(getServersSummary).mockResolvedValue(metadata([
-      { ...server, public_ipv6: '2001:db8::9' } as Server,
-    ]))
-
+  it('preserves the detected primary endpoint on legacy IPv6-only servers', async () => {
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([{
+      ...server, address: '', public_ip: '', public_ipv6: '2001:db8::9', ipv6_mode: '',
+    }]))
     render(<MemoryRouter><Servers /></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: '编辑 Frankfurt' }))
-
-    fireEvent.click(screen.getByRole('radio', { name: '自动 IPv6' }))
-    expect(screen.getByText('当前检测到的公网 IPv6：2001:db8::9')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '确定' }))
-    await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({ ipv6_mode: 'auto' })))
+    await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({
+      address: '', ipv6_mode: '', address_v6: '',
+    })))
+  })
 
-    fireEvent.click(screen.getByRole('button', { name: '编辑 Frankfurt' }))
-    fireEvent.click(screen.getByRole('radio', { name: '自定义' }))
-    fireEvent.change(screen.getByLabelText(/IPv6 连接地址/), { target: { value: 'v6.example.com' } })
+  it.each([
+    ['custom', 'v6.example.com', '  ', 'auto', ''],
+    ['auto', 'old.example.com', ' 2001:db8::2 ', 'custom', '2001:db8::2'],
+    ['', 'old.example.com', ' v6.example.com ', 'custom', 'v6.example.com'],
+  ] as const)('infers IPv6 mode from the address when editing %s', async (mode, saved, input, expectedMode, expectedV6) => {
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([{
+      ...server, public_ip: '192.0.2.1', public_ipv6: '2001:db8::9', ipv6_mode: mode, address_v6: saved,
+    }]))
+    render(<MemoryRouter><Servers /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 Frankfurt' }))
+    expect(screen.queryByText('IPv6 入口')).toBeNull()
+    const primary = screen.getByLabelText('IPv4 连接地址') as HTMLInputElement
+    const v6 = screen.getByLabelText('IPv6 连接地址') as HTMLInputElement
+    expect(primary.placeholder).toBe('留空时自动识别')
+    expect(v6.placeholder).toBe('留空时自动识别')
+    expect(v6.value).toBe(mode === 'custom' ? saved : '')
+    fireEvent.change(primary, { target: { value: '  ' } })
+    fireEvent.change(v6, { target: { value: input } })
     fireEvent.click(screen.getByRole('button', { name: '确定' }))
-    await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({ ipv6_mode: 'custom', address_v6: 'v6.example.com' })))
+    await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({
+      address: '', ipv6_mode: expectedMode, address_v6: expectedV6,
+    })))
   })
 })
 
