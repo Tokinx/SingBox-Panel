@@ -64,6 +64,7 @@ type agentConn struct {
 	stopped  chan struct{}
 
 	mu      sync.Mutex
+	host    *hostStatus
 	pending map[string]chan protocol.CommandResultEvt
 	closed  bool
 }
@@ -456,6 +457,7 @@ func (h *Hub) onHeartbeat(ac *agentConn, e protocol.HeartbeatEvt) {
 		"uptime":         e.Uptime,
 		"singbox_active": e.SingboxActive,
 	}
+	h.updateHost(ac, e, now)
 	capabilityChanged := false
 	if e.SingboxVersion != "" {
 		updates["singbox_version"] = e.SingboxVersion

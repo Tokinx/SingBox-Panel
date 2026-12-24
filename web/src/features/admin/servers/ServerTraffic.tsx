@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type TouchEvent } from 'react'
 import { Grid, Segmented, Select, message } from '../../../ui'
 import { errMsg, getServerTraffic, isCanceledRequest } from '../../../api'
-import type { Server, TrafficPoint, TrafficRange, TrafficSeries } from '../../../types'
-import { formatBytes } from '../../../util'
+import type { Server, TrafficBytes, TrafficPoint, TrafficRange, TrafficSeries } from '../../../types'
+import { formatBytes, formatDuration } from '../../../util'
 import { useServerLive } from '../../../realtime/adminLive'
 import type { SSEMessage } from '../../../useSSE'
 import { Stats } from '../../../ui/Page'
@@ -647,6 +647,18 @@ const RANGE_OPTIONS: { label: string; value: TrafficRange }[] = [
   { label: '30 天', value: '30d' },
 ]
 
+function usageItem(label: string, bytes?: TrafficBytes) {
+  return {
+    label,
+    value: bytes ? formatBytes(bytes.upload + bytes.download) : '—',
+    hint: bytes ? `↓ ${formatBytes(bytes.download)} · ↑ ${formatBytes(bytes.upload)}` : '暂无采样',
+  }
+}
+
+function capacity(used: number, total: number) {
+  return total ? `${Math.round(used / total * 100)}%` : '—'
+}
+
 // ServerTraffic renders the overview metrics and traffic trend charts for one
 // node, forwarding the loaded series to the parent so the inbound table can
 // display per-port usage for the active time range.
@@ -704,7 +716,7 @@ export default function ServerTraffic({
     void load()
     const timer = window.setInterval(() => void load(true), 60000)
     return () => window.clearInterval(timer)
-  }, [load])
+  }, [load, server?.traffic_reset_day])
 
   useEffect(() => {
     if (reloadKey > 0) void load(true)
@@ -717,31 +729,55 @@ export default function ServerTraffic({
 
   const available = !!data && (!!data.available || !!data.updated_at)
   const total = (value: number) => (available ? formatBytes(value) : '—')
-  const memPct = server?.mem_total ? Math.round((server.mem_used / server.mem_total) * 100) : null
+  const host = data?.host
+  const metrics = host ?? (server?.online ? server : undefined)
+  const cycle = data?.cycle
 
   return (
     <div className="tr-overview">
+      {cycle && <>
+        <div className="tr-cycle">
+          <strong>本期流量</strong>
+          <span>{cycle.start.slice(0, 10)} 起 · 下次重置 {cycle.next.slice(0, 10)} 00:00 UTC</span>
+        </div>
+        <Stats items={[
+          usageItem('整机网卡', cycle.host),
+          usageItem('sing-box', cycle.proxy),
+          {
+            label: '网卡速率',
+            value: host?.rate ? `↓ ${rate(host.rate.download)}` : '—',
+            hint: host?.rate ? `↑ ${rate(host.rate.upload)}` : undefined,
+          },
+          { label: '运行时间', value: formatDuration(metrics?.uptime ?? 0), hint: server?.arch },
+        ]} />
+      </>}
       <Stats
         items={[
           {
-            label: '实时速率',
+            label: 'sing-box 实时速率',
             value: <LiveRateValue store={rateStore} part="download" />,
             hint: <LiveRateValue store={rateStore} part="upload" />,
           },
           {
-            label: '区间流量',
+            label: 'sing-box 区间流量',
             value: total((data?.upload ?? 0) + (data?.download ?? 0)),
             hint: available ? `↓ ${formatBytes(data?.download ?? 0)} · ↑ ${formatBytes(data?.upload ?? 0)}` : undefined,
           },
-          { label: '负载', value: server?.online ? server.load1?.toFixed(2) : '—' },
+          { label: '负载', value: metrics?.load1?.toFixed(2) ?? '—', hint: host ? `CPU ${host.cpu_percent == null ? '—' : host.cpu_percent.toFixed(1) + '%'} · ${host.cores} 核` : undefined },
           {
             label: '内存',
-            value: server?.online && memPct !== null ? `${memPct}%` : '—',
-            hint: server?.online && server.mem_total ? `${formatBytes(server.mem_used)} / ${formatBytes(server.mem_total)}` : undefined,
+            value: metrics ? capacity(metrics.mem_used, metrics.mem_total) : '—',
+            hint: metrics?.mem_total ? `${formatBytes(metrics.mem_used)} / ${formatBytes(metrics.mem_total)}` : undefined,
           },
         ]}
       />
 
+      {host && <div className="tr-host">
+        <span>根分区 <b>{capacity(host.disk_used, host.disk_total)}</b> {host.disk_total > 0 && `(${formatBytes(host.disk_used)} / ${formatBytes(host.disk_total)})`}</span>
+        <span>Swap <b>{host.swap_total ? capacity(host.swap_used, host.swap_total) : '未启用'}</b></span>
+        <span>TCP / UDP 套接字 <b>{host.tcp ?? '—'} / {host.udp ?? '—'}</b></span>
+        <span>采样于 {new Date(host.sample_at).toLocaleTimeString()}</span>
+      </div>}
       <div className="tr-grid">
         <LiveChart key={serverId} serverId={serverId} rateStore={rateStore} />
         <section className="ui-card tr-panel">

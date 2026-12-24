@@ -109,7 +109,29 @@ export interface TrafficForwardSeries {
   points: TrafficPoint[]
 }
 
+export interface TrafficBytes {
+  upload: number
+  download: number
+}
+
 export interface TrafficSeries {
+  cycle?: { start: string; next: string; host?: TrafficBytes; proxy?: TrafficBytes }
+  host?: {
+    sample_at: string
+    cpu_percent?: number
+    cores: number
+    disk_used: number
+    disk_total: number
+    swap_used: number
+    swap_total: number
+    tcp?: number
+    udp?: number
+    uptime: number
+    mem_used: number
+    mem_total: number
+    load1: number
+    rate?: TrafficBytes
+  }
   available: boolean
   range: TrafficRange
   step_seconds: number

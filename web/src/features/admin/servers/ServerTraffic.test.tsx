@@ -55,7 +55,7 @@ function advance(milliseconds: number) {
 }
 
 function expectRates(active: boolean) {
-  const card = screen.getByText('实时速率').parentElement!
+  const card = screen.getByText('sing-box 实时速率').parentElement!
   expect(within(card).getByText(active ? '↓ 1.00 KB/s' : '↓ 0 B/s')).toBeTruthy()
   expect(within(card).getByText(active ? '↑ 512 B/s' : '↑ 0 B/s')).toBeTruthy()
 }
@@ -133,6 +133,8 @@ describe('live traffic freshness', () => {
   it('renders combined server load/memory and period traffic metrics and forwards traffic series to parent', async () => {
     const series = {
       available: true,
+      cycle: { start: '2026-09-30T00:00:00Z', next: '2026-10-31T00:00:00Z', host: { upload: 1024, download: 4096 }, proxy: { upload: 1024, download: 3072 } },
+      host: { sample_at: '2026-10-25T10:00:00Z', cpu_percent: 21, cores: 2, load1: 0.42, mem_used: 512 * 1024 * 1024, mem_total: 1024 * 1024 * 1024, uptime: 86400, disk_used: 1, disk_total: 4, swap_used: 0, swap_total: 0, tcp: 8, udp: 3 },
       range: '24h' as const,
       step_seconds: 3600,
       traffic_reset_day: 1,
@@ -157,7 +159,12 @@ describe('live traffic freshness', () => {
     )
     await act(async () => {})
     expect(onDataChange).toHaveBeenLastCalledWith(series)
-    const periodCard = screen.getByText('区间流量').parentElement!
+    expect(screen.getByText(/下次重置 2026-10-31/)).toBeTruthy()
+    expect(within(screen.getByText('整机网卡').parentElement!).getByText('5.00 KB')).toBeTruthy()
+    expect(within(screen.getByText('sing-box').parentElement!).getByText('4.00 KB')).toBeTruthy()
+    expect(screen.getByText('CPU 21.0% · 2 核')).toBeTruthy()
+    expect(screen.getByText('25%')).toBeTruthy()
+    const periodCard = screen.getByText('sing-box 区间流量').parentElement!
     expect(within(periodCard).getByText('3.00 KB')).toBeTruthy()
     expect(within(periodCard).getByText('↓ 2.00 KB · ↑ 1.00 KB')).toBeTruthy()
     expect(within(screen.getByText('负载').parentElement!).getByText('0.42')).toBeTruthy()

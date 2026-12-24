@@ -549,6 +549,8 @@ type trafficForwardSeries struct {
 }
 
 type trafficSeries struct {
+	Host             *hostStatus            `json:"host,omitempty"`
+	Cycle            *serverCycle           `json:"cycle,omitempty"`
 	Available        bool                   `json:"available"`
 	Range            string                 `json:"range"`
 	StepSeconds      int64                  `json:"step_seconds"`
@@ -894,7 +896,14 @@ func (a *App) serverTraffic(c *gin.Context) {
 		unattributedDownload = totalDownload - portDownload
 	}
 
+	cycle, err := serverCycleUsage(a.db, serverID, now, server.TrafficResetDay)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, trafficSeries{
+		Host:      a.hub.currentHost(serverID, now),
+		Cycle:     cycle,
 		Available: server.TrafficAvailable,
 		Range:     rangeName, StepSeconds: int64(rangeConfig.step / time.Second), Timezone: "UTC",
 		TrafficResetDay: server.TrafficResetDay,
@@ -919,6 +928,9 @@ func pruneTrafficRecords(db *gorm.DB, now time.Time) error {
 		return err
 	}
 	hourlyCutoff := now.UTC().Add(-trafficHourlyRetention).Truncate(24 * time.Hour)
+	if err := db.Where("bucket < ?", now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -32)).Delete(&model.HostTrafficDay{}).Error; err != nil {
+		return err
+	}
 	if err := db.Where("bucket < ?", hourlyCutoff).Delete(&model.TrafficHourly{}).Error; err != nil {
 		return err
 	}

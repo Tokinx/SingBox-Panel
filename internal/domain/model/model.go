@@ -202,7 +202,7 @@ type Server struct {
 	// TrafficQuota is a retained, unused provider-quota column. The panel
 	// measures sing-box traffic, not the host's provider meter.
 	TrafficQuota uint64 `gorm:"not null;default:0" json:"-"`
-	ExpiresOn string `gorm:"size:10" json:"expires_on"` // UTC calendar date, informational only
+	ExpiresOn    string `gorm:"size:10" json:"expires_on"` // UTC calendar date, informational only
 	// TrafficResetDay starts each monthly statistics cycle at 00:00 UTC.
 	// Days absent from a month are clamped to that month's final day.
 	TrafficResetDay int `gorm:"not null;default:1" json:"traffic_reset_day"`
@@ -328,6 +328,17 @@ type RuleSet struct {
 type Setting struct {
 	Key   string `gorm:"primaryKey;size:64" json:"key"`
 	Value string `json:"value"`
+}
+
+// HostTrafficDay keeps UTC totals and a restart-safe counter baseline.
+// This is separate from the proxy's inbound/user accounting.
+type HostTrafficDay struct {
+	ServerID uint      `gorm:"primaryKey;autoIncrement:false"`
+	Bucket   time.Time `gorm:"primaryKey"`
+	Upload   uint64
+	Download uint64
+	Baseline string `json:"-"`
+	SampleAt time.Time
 }
 
 // TrafficRecord is one one-minute accounting bucket. InboundID=0 stores the
@@ -521,7 +532,7 @@ type ClashProfile struct {
 // AllModels lists every entity for AutoMigrate.
 func AllModels() []any {
 	return []any{
-		&User{}, &UserNodeOrder{}, &Server{}, &Inbound{}, &Outbound{}, &RouteRule{}, &RuleSet{}, &Setting{}, &TrafficRecord{},
+		&User{}, &UserNodeOrder{}, &Server{}, &Inbound{}, &Outbound{}, &RouteRule{}, &RuleSet{}, &Setting{}, &TrafficRecord{}, &HostTrafficDay{},
 		&CustomNodeSubscription{}, &CustomNode{}, &TrafficHourly{}, &SubscriptionFetch{}, &TrafficUserHourly{}, &UserTrafficIdentity{}, &TrafficReportCursor{}, &InboundTrafficIdentity{},
 		&PortForward{}, &TrafficForwardRecord{}, &TrafficForwardHourly{}, &ForwardTrafficIdentity{}, &ClashTemplate{}, &ClashProfile{},
 	}

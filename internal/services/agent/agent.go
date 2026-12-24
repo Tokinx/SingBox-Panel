@@ -29,6 +29,7 @@ var opsGate = make(chan struct{}, 1)
 // Agent wires the command handlers and stats collector to the WS client.
 type Agent struct {
 	cfg       Config
+	host      hostSampler
 	client    *Client
 	traffic   *trafficSampler
 	logStream *logStreamer
@@ -190,6 +191,7 @@ func (a *Agent) heartbeat() protocol.HeartbeatEvt {
 	si := CollectSysInfo(ctx)
 	_, ver := DetectVersion(ctx)
 	event := protocol.HeartbeatEvt{
+		Host:           a.host.sample(),
 		TS:             time.Now().Unix(),
 		Load1:          si.Load1,
 		MemUsed:        si.MemUsed,

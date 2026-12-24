@@ -167,8 +167,29 @@ type RegisterEvt struct {
 	PanelURL         string `json:"panel_url,omitempty"`
 }
 
+// HostMetrics is optional for older agents. Network counters are cumulative
+// bytes per interface so reconnects do not replay previously counted traffic.
+type HostMetrics struct {
+	CPUPercent *float64                  `json:"cpu_percent,omitempty"`
+	Cores      int                       `json:"cores"`
+	DiskUsed   uint64                    `json:"disk_used"`
+	DiskTotal  uint64                    `json:"disk_total"`
+	SwapUsed   uint64                    `json:"swap_used"`
+	SwapTotal  uint64                    `json:"swap_total"`
+	TCP        *int                      `json:"tcp,omitempty"`
+	UDP        *int                      `json:"udp,omitempty"`
+	BootID     string                    `json:"boot_id,omitempty"`
+	Interfaces map[string]InterfaceBytes `json:"interfaces,omitempty"`
+}
+
+type InterfaceBytes struct {
+	Upload   uint64 `json:"upload"`
+	Download uint64 `json:"download"`
+}
+
 // HeartbeatEvt is sent periodically.
 type HeartbeatEvt struct {
+	Host           *HostMetrics     `json:"host,omitempty"`
 	TS             int64            `json:"ts"`
 	Load1          float64          `json:"load1"`
 	MemUsed        uint64           `json:"mem_used"`

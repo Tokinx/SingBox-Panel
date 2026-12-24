@@ -546,7 +546,7 @@ func (a *App) deleteServer(c *gin.Context) {
 	if a.hub != nil && a.hub.traffic != nil {
 		a.hub.traffic.dropServer(id)
 	}
-	for _, row := range []any{&model.TrafficRecord{}, &model.TrafficHourly{}, &model.TrafficUserHourly{}, &model.TrafficReportCursor{}} {
+	for _, row := range []any{&model.HostTrafficDay{}, &model.TrafficRecord{}, &model.TrafficHourly{}, &model.TrafficUserHourly{}, &model.TrafficReportCursor{}} {
 		if err := tx.Where("server_id = ?", id).Delete(row).Error; err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -584,7 +584,7 @@ func (a *App) deleteServer(c *gin.Context) {
 	if a.hub != nil {
 		a.hub.traffic.dropServer(id)
 		for _, row := range []any{
-			&model.TrafficRecord{}, &model.TrafficHourly{},
+			&model.HostTrafficDay{}, &model.TrafficRecord{}, &model.TrafficHourly{},
 			&model.TrafficForwardRecord{}, &model.TrafficForwardHourly{},
 			&model.TrafficUserHourly{}, &model.TrafficReportCursor{},
 		} {
