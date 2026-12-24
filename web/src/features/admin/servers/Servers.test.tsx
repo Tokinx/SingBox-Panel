@@ -63,6 +63,15 @@ describe('host billing', () => {
   })
 
   it.each([
+    [0, '0.1%'], [1, '0.1%'], [10, '0.1%'], [10000, '100%'], [10001, '100%'],
+  ] as const)('bounds the quota indicator for %i bytes', (download, expected) => {
+    const cycle = { start: '2026-12-12', next: '2027-01-12', host: { upload: 0, download } }
+    const { container } = render(<HostUsage server={{ ...server, traffic_quota: 10000 }} cycle={cycle} />)
+    expect(container.querySelector('.tr-percent')?.textContent).toBe((download > 10000 ? '已超额 · ' : '') + expected)
+    expect(container.querySelector<HTMLElement>('.tr-quota')!.style.width).toBe(expected)
+  })
+
+  it.each([
     ['both', 3, 5, 8], ['upload', 3, 5, 3], ['download', 3, 5, 5],
     ['max', 3, 5, 5], ['max', 5, 3, 5],
   ] as const)('calculates %s with %i up and %i down', (traffic_mode, upload, download, used) => {
@@ -70,7 +79,7 @@ describe('host billing', () => {
     const { container } = render(<HostUsage server={{ ...server, traffic_quota: 6, traffic_mode }} cycle={cycle} />)
     expect(container.querySelector('.tr-total strong')?.textContent).toBe(used + ' B')
     expect(container.querySelector('.tr-total span')?.textContent).toBe('/ 6 B')
-    expect(container.querySelector('.tr-percent')?.textContent).toBe((used > 6 ? '已超额 · ' : '') + (used / 6 * 100).toFixed(1) + '%')
+    expect(container.querySelector('.tr-percent')?.textContent).toBe(used > 6 ? '已超额 · 100%' : (used / 6 * 100).toFixed(1) + '%')
     expect(container.querySelector<HTMLElement>('.tr-quota')!.style.width).toBe(Math.min(100, used / 6 * 100) + '%')
   })
 })

@@ -649,7 +649,8 @@ export function HostUsage({ server, cycle, host }: {
   const startDay = cycle?.start.slice(0, 10)
   const firstDay = cycle?.host_first_day
   const quota = server?.traffic_quota ?? 0
-  const percent = quota > 0 ? used / quota * 100 : 0
+  const percent = quota > 0 ? Math.min(100, Math.max(0.1, used / quota * 100)) : 0
+  const percentLabel = percent.toFixed(1)
   return (
     <section className="ui-card tr-summary-panel" aria-label="整机网卡">
       <header>
@@ -670,12 +671,12 @@ export function HostUsage({ server, cycle, host }: {
           <strong>{bytes ? formatBytes(used) : '—'}</strong>
           <span>{!bytes ? '暂无网卡数据' : quota > 0 ? `/ ${formatBytes(quota)}` : '本期累计'}</span>
           {bytes && quota > 0 && <span className="tr-percent">
-            {used > quota && '已超额 · '}{percent > 0 && percent < 0.1 ? '<0.1%' : `${percent.toFixed(1)}%`}
+            {used > quota && '已超额 · '}{percentLabel === '100.0' ? '100' : percentLabel}%
           </span>}
         </div>
         <div className="tr-split" aria-hidden="true">
           {bytes && (quota > 0
-            ? <i className="tr-quota" style={{ width: `${Math.min(100, percent)}%` }} />
+            ? <i className="tr-quota" style={{ width: `${percent}%` }} />
             : download + upload > 0 && <>
               <i style={{ flexGrow: download }} />
               <i style={{ flexGrow: upload }} />
