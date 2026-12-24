@@ -225,6 +225,7 @@ describe('ServerDetail lazy loading', () => {
 
 describe('ServerDetail forwards tab', () => {
   it('renders forward targets, routing labels, and traffic accounting on the forwards tab', async () => {
+    // Routing labels and traffic load independently after the forward rows render.
     renderForwardsPage()
 
     expect(await screen.findByText('fwd-custom')).toBeTruthy()
@@ -236,9 +237,9 @@ describe('ServerDetail forwards tab', () => {
     expect(screen.getByText('TCP')).toBeTruthy()
     expect(screen.getByText('JP Edge · jp-vless')).toBeTruthy()
     expect(screen.getByText('(jp.example.com:9443)')).toBeTruthy()
-    expect(screen.getByText('HK · IPLC')).toBeTruthy()
+    expect(await screen.findByText('HK · IPLC')).toBeTruthy()
 
-    expect(screen.getByText(formatBytes(4096))).toBeTruthy()
+    expect(await screen.findByText(formatBytes(4096))).toBeTruthy()
     expect(screen.getByText(formatBytes(2048))).toBeTruthy()
     expect(screen.getByText(formatBytes(6144))).toBeTruthy()
 
