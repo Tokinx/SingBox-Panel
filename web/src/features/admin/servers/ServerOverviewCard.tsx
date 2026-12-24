@@ -1,9 +1,7 @@
 import { Button, Dropdown } from '../../../ui'
-import { TooltipProvider } from '../../../components/ui/tooltip'
 import { ChevronDown, RotateCw } from 'lucide-react'
 import type { Server } from '../../../types'
 import { PageHeader, Status } from '../../../ui/Page'
-import { ServerAddressTags } from './ServerAddressTags'
 
 /** Server detail heading: name, one meta line and the server-level actions. */
 export function ServerOverviewCard({
@@ -28,9 +26,6 @@ export function ServerOverviewCard({
     title={server.name}
     meta={<>
       <Status tone={server.online ? 'ok' : 'off'}>{server.online ? '在线' : '离线'}</Status>
-      <TooltipProvider delayDuration={150}>
-        <ServerAddressTags server={server} />
-      </TooltipProvider>
       <span>
         {server.singbox_installed ? `sing-box ${server.singbox_version || ''}` : '未安装 sing-box'}
         {server.singbox_has_update && <span className="sd-up" title={`可升级至 ${server.singbox_latest_version || ''}`}> ↑</span>}

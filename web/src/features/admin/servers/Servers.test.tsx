@@ -9,6 +9,7 @@ import { Form } from '../../../ui'
 import { InstallSingboxModal } from './ServerDialogs'
 import Servers from './Servers'
 import { ServerOverviewCard } from './ServerOverviewCard'
+import { HostUsage } from './ServerTraffic'
 
 vi.mock('../../../api', () => ({
   createServer: vi.fn(), updateServer: vi.fn(), getServersSummary: vi.fn(),
@@ -100,8 +101,14 @@ describe('server remarks', () => {
       onInstallAgent: vi.fn(), onUninstallAgent: vi.fn(), onImport: vi.fn(),
       onEditConfig: vi.fn(), onRestart: vi.fn(),
     }
+    function ServerSummary({ server }: { server: Server }) {
+      return <>
+        <ServerOverviewCard server={server} {...props} />
+        <HostUsage server={server} />
+      </>
+    }
     const { container, rerender } = render(
-      <ServerOverviewCard
+      <ServerSummary
         server={{
           ...server,
           public_ip: '69.63.207.36',
@@ -109,7 +116,6 @@ describe('server remarks', () => {
           ipv6_mode: 'custom',
           address_v6: 'v6.example.com',
         }}
-        {...props}
       />,
     )
     expect(screen.getByText('Backup exit').className).toBe('sd-remark')
@@ -119,6 +125,8 @@ describe('server remarks', () => {
 
     const ipv4Tag = screen.getByRole('button', { name: 'IPv4' })
     const ipv6Tag = screen.getByRole('button', { name: 'IPv6' })
+    expect(ipv4Tag.closest('section')?.getAttribute('aria-label')).toBe('整机网卡')
+    expect(ipv6Tag.closest('section')).toBe(ipv4Tag.closest('section'))
     expect(container.querySelector('.ui-addr-sep')?.textContent).toBe('·')
 
     fireEvent.focus(ipv4Tag)
@@ -155,7 +163,7 @@ describe('server remarks', () => {
 
     // IPv4-only / disabled-IPv6 server omits IPv6 tag and separator, ignoring inactive address_v6 and detected public_ipv6.
     rerender(
-      <ServerOverviewCard
+      <ServerSummary
         server={{
           ...server,
           address: '69.63.207.36',
@@ -165,7 +173,6 @@ describe('server remarks', () => {
           public_ipv6: '2001:db8::1',
           remark: '  ',
         }}
-        {...props}
       />,
     )
     expect(container.querySelector('.sd-remark')).toBeNull()
@@ -180,9 +187,8 @@ describe('server remarks', () => {
 
     // Distinct custom IPv4 entry and detected public IP both appear in tooltip.
     rerender(
-      <ServerOverviewCard
+      <ServerSummary
         server={{ ...server, id: 4, address: '1.2.3.4', public_ip: '69.63.207.36' }}
-        {...props}
       />,
     )
     fireEvent.focus(screen.getByRole('button', { name: 'IPv4' }))
@@ -194,17 +200,15 @@ describe('server remarks', () => {
 
     // Detected IPv6 alone is hidden while ipv6_mode is disabled, and appears when auto IPv6 is enabled.
     rerender(
-      <ServerOverviewCard
+      <ServerSummary
         server={{ ...server, id: 3, address: '', public_ip: '', public_ipv6: '2001:db8::9' }}
-        {...props}
       />,
     )
     expect(container.querySelector('.ui-addr')).toBeNull()
 
     rerender(
-      <ServerOverviewCard
+      <ServerSummary
         server={{ ...server, id: 3, address: '', public_ip: '', ipv6_mode: 'auto', public_ipv6: '2001:db8::9' }}
-        {...props}
       />,
     )
     expect(screen.queryByRole('tooltip')).toBeNull()
@@ -214,9 +218,8 @@ describe('server remarks', () => {
 
     // Explicitly configured IPv6 primary address still displays without exposing unconfigured detected public_ipv6.
     rerender(
-      <ServerOverviewCard
+      <ServerSummary
         server={{ ...server, id: 6, address: '2001:db8::5', public_ip: '', ipv6_mode: '', public_ipv6: '2001:db8::9' }}
-        {...props}
       />,
     )
     fireEvent.focus(screen.getByRole('button', { name: 'IPv6' }))
@@ -225,9 +228,8 @@ describe('server remarks', () => {
     expect(primaryV6Tip.textContent).not.toContain('2001:db8::9')
 
     rerender(
-      <ServerOverviewCard
+      <ServerSummary
         server={{ ...server, id: 5, address: '', public_ip: '', public_ipv6: '' }}
-        {...props}
       />,
     )
     expect(container.querySelector('.ui-addr')).toBeNull()

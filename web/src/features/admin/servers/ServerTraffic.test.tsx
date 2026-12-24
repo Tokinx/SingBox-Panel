@@ -148,7 +148,7 @@ describe('live traffic freshness', () => {
     const series = {
       available: true,
       cycle: { start: '2026-09-30T00:00:00Z', next: '2026-10-31T00:00:00Z', host: { upload: 1024, download: 4096 }, proxy: { upload: 1024, download: 3072 } },
-      host: { rate: { download: 8192, upload: 256 }, sample_at: '2026-10-25T10:00:00Z', cpu_percent: 21, cores: 2, load1: 0.42, mem_used: 512 * 1024 * 1024, mem_total: 1024 * 1024 * 1024, uptime: 86400, disk_used: 1, disk_total: 4, swap_used: 0, swap_total: 0, tcp: 8, udp: 3 },
+      host: { rate: { download: 8192, upload: 256 }, sample_at: '2026-10-25T10:00:00Z', cpu_percent: 21, cores: 2, load1: 0.42, mem_used: 512 * 1024 * 1024, mem_total: 1024 * 1024 * 1024, uptime: 86400, disk_used: 1, disk_total: 4, swap_used: 0, swap_total: 0, tcp: 293, udp: 0 },
       range: '24h' as const,
       step_seconds: 3600,
       traffic_reset_day: 1,
@@ -176,15 +176,17 @@ describe('live traffic freshness', () => {
     expect(screen.getByText(/2026-10-31 00:00 UTC/)).toBeTruthy()
     const network = within(screen.getByRole('region', { name: '整机网卡' }))
     expect(network.getByText('5.00 KB')).toBeTruthy()
-    const [upload, download] = network.getAllByRole('group')
+    const upload = network.getByRole('group', { name: '上传' })
+    const download = network.getByRole('group', { name: '下载' })
+    const sockets = within(network.getByRole('group', { name: '整机套接字' }))
+    expect(sockets.getByText('293')).toBeTruthy()
+    expect(sockets.getByText('0')).toBeTruthy()
     expect(within(upload).getByText('上传')).toBeTruthy()
     expect(within(upload).getByText('1.00 KB')).toBeTruthy()
     expect(within(upload).getByText('256 B/s')).toBeTruthy()
-    expect(within(upload).getByText('20.0%')).toBeTruthy()
     expect(within(download).getByText('下载')).toBeTruthy()
     expect(within(download).getByText('4.00 KB')).toBeTruthy()
     expect(within(download).getByText('8.00 KB/s')).toBeTruthy()
-    expect(within(download).getByText('80.0%')).toBeTruthy()
     expect(network.queryByText(/sing-box/)).toBeNull()
     const history = screen.getByText('sing-box 历史用量').closest('section')!
     expect(within(history).getByText('4.00 KB')).toBeTruthy()

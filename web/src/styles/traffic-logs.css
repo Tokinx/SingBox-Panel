@@ -11,17 +11,25 @@
 .tr-summary-panel header { min-height: 50px; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--console-border); }
 .tr-summary-panel header div { flex-wrap: wrap; justify-content: flex-end; gap: 2px 14px; }
 .tr-summary-panel h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--console-ink); white-space: nowrap; }
-.tr-host-usage { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: center; gap: clamp(18px, 7cqi, 36px); padding: 16px 0; }
-.tr-host-usage h4 { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 13px; font-weight: 500; }
-.tr-host-usage svg { width: 14px; height: 14px; }
-.tr-host-usage strong { display: block; font-size: clamp(20px, 5cqi, 26px); letter-spacing: -.035em; line-height: 1.5; font-weight: 600; color: var(--console-ink); }
-.tr-share, .tr-resource div { display: flex; height: 5px; border-radius: 4px; background: var(--console-selected); overflow: hidden; }
-.tr-share { margin: 9px 0 10px; background: var(--console-border-strong); }
-.tr-share i, .tr-resource i { background: var(--console-ink); }
-.tr-host-reading { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 0 4px; line-height: 24px; }
-.tr-host-reading b { white-space: nowrap; }
-.tr-host-footer { justify-content: space-between; }
-.tr-host-footer time { margin-left: 4px; color: var(--console-ink); }
+.tr-host-usage { flex: 1; display: grid; align-content: center; gap: 14px; padding: 16px 0; }
+.tr-summary-panel header .tr-network-title { justify-content: flex-start; gap: 6px 12px; }
+.tr-network-title + span { white-space: nowrap; }
+.tr-total { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.tr-sockets { display: flex; gap: 16px; margin-left: auto; }
+.tr-sockets b { margin-left: 4px; font-size: 14px; }
+.tr-total strong { font-size: clamp(28px, 7cqi, 36px); font-weight: 600; color: var(--console-ink); letter-spacing: -.04em; line-height: 1.15; }
+.tr-split, .tr-resource div { display: flex; height: 5px; border-radius: 4px; background: var(--console-selected); overflow: hidden; }
+.tr-split i:first-child, .tr-resource i { background: var(--console-download); }
+.tr-split i:last-child { background: var(--console-upload); }
+.tr-directions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tr-directions > div { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: baseline; }
+.tr-directions > div + div { padding-left: 20px; border-left: 1px solid var(--console-border); }
+.tr-directions span { display: flex; align-items: center; gap: 3px; }
+.tr-directions svg { width: 14px; height: 14px; color: var(--console-download); }
+.tr-directions > div + div svg { color: var(--console-upload); }
+.tr-directions b { font-size: 16px; }
+.tr-directions small { grid-column: 2; font-size: 12px; }
+.tr-summary-panel footer time { margin-left: auto; color: var(--console-ink); }
 .tr-proxy-rate, .tr-proxy-cycle { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--console-muted); font-variant-numeric: tabular-nums; }
 .tr-proxy-rate { margin-top: 4px; }
 .tr-proxy-cycle { justify-content: space-between; border-top: 1px solid var(--console-border); padding-top: 10px; }
@@ -34,7 +42,7 @@
 .tr-resource small { font-size: 12px; }
 .tr-resource i { border-radius: inherit; }
 .tr-summary-panel footer b { margin-left: 4px; }
-.tr-summary-panel footer span:nth-child(3) { margin-left: auto; }
+.tr-resources + footer span:last-child:not(:first-child) { margin-left: auto; }
 .tr-period { margin-left: auto; }
 .tr-summary-panel time { white-space: nowrap; }
 .tr-summary-panel header div { text-align: right; }
@@ -42,10 +50,11 @@
   .tr-summary-panel header { flex-wrap: wrap; gap: 4px; padding: 10px 0; }
   .tr-summary-panel header div { text-align: left; justify-content: flex-start; }
 }
-@container (max-width: 365px) {
-  .tr-host-footer span { display: flex; justify-content: space-between; width: 100%; }
-}
 @container (max-width: 425px) {
+  .tr-sockets { width: 100%; }
+  .tr-directions > div { grid-template-columns: 1fr; }
+  .tr-directions small { grid-column: 1; }
+  .tr-directions > div + div { padding-left: 14px; }
   .tr-summary-panel header { min-height: 60px; }
   .tr-resource { grid-template-columns: 48px 1fr auto; gap: 6px; min-height: 44px; }
   .tr-resource small { grid-area: 1 / 2; }
