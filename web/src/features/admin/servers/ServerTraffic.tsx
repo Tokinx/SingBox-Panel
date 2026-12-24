@@ -643,7 +643,9 @@ export function HostUsage({ server, cycle, host }: {
   const upload = bytes?.upload ?? 0
   const mode = server?.traffic_mode ?? 'both'
   const used = { both: download + upload, upload, download, max: Math.max(upload, download) }[mode]
-  const modeLabel = { both: '双向', upload: '仅上传', download: '仅下载', max: '取较大值' }[mode]
+  const resetDay = cycle?.next.slice(0, 10)
+  // Billing dates start at UTC midnight, regardless of the browser's timezone.
+  const daysLeft = resetDay ? Math.ceil((Date.parse(resetDay) - Date.now()) / 86_400_000) : 0
   const startDay = cycle?.start.slice(0, 10)
   const firstDay = cycle?.host_first_day
   const quota = server?.traffic_quota ?? 0
@@ -666,13 +668,10 @@ export function HostUsage({ server, cycle, host }: {
       <div className="tr-host-usage">
         <div className="tr-total">
           <strong>{bytes ? formatBytes(used) : '—'}</strong>
-          <span>{!bytes ? '暂无网卡数据' : quota > 0
-            ? `/ ${formatBytes(quota)} · ${modeLabel} · ${used > quota ? '已超额' : percent.toFixed(1) + '%'}`
-            : `本期累计 · ${modeLabel}`}</span>
-          {host && <div className="tr-sockets" role="group" aria-label="整机套接字">
-            <span>TCP <b>{host.tcp ?? '—'}</b></span>
-            <span>UDP <b>{host.udp ?? '—'}</b></span>
-          </div>}
+          <span>{!bytes ? '暂无网卡数据' : quota > 0 ? `/ ${formatBytes(quota)}` : '本期累计'}</span>
+          {bytes && quota > 0 && <span className="tr-percent">
+            {used > quota && '已超额 · '}{percent > 0 && percent < 0.1 ? '<0.1%' : `${percent.toFixed(1)}%`}
+          </span>}
         </div>
         <div className="tr-split" aria-hidden="true">
           {bytes && (quota > 0
@@ -693,8 +692,13 @@ export function HostUsage({ server, cycle, host }: {
         </div>
       </div>
       <footer>
-        <span>下次重置</span>
-        {cycle ? <time dateTime={cycle.next}>{cycle.next.slice(0, 10)} 00:00 UTC</time> : '—'}
+        {cycle ? <time dateTime={cycle.next} aria-label="下次重置">
+          {resetDay}{daysLeft > 0 && ` · ${daysLeft} 天后`}
+        </time> : '—'}
+        {host && <div className="tr-sockets" role="group" aria-label="整机套接字">
+          <span>TCP <b>{host.tcp ?? '—'}</b></span>
+          <span>UDP <b>{host.udp ?? '—'}</b></span>
+        </div>}
       </footer>
     </section>
   )

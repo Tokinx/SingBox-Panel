@@ -69,7 +69,8 @@ describe('host billing', () => {
     const cycle = { start: '2026-12-12', next: '2027-01-12', host: { upload, download } }
     const { container } = render(<HostUsage server={{ ...server, traffic_quota: 6, traffic_mode }} cycle={cycle} />)
     expect(container.querySelector('.tr-total strong')?.textContent).toBe(used + ' B')
-    expect(container.querySelector('.tr-total span')?.textContent).toContain(used > 6 ? '已超额' : (used / 6 * 100).toFixed(1) + '%')
+    expect(container.querySelector('.tr-total span')?.textContent).toBe('/ 6 B')
+    expect(container.querySelector('.tr-percent')?.textContent).toBe((used > 6 ? '已超额 · ' : '') + (used / 6 * 100).toFixed(1) + '%')
     expect(container.querySelector<HTMLElement>('.tr-quota')!.style.width).toBe(Math.min(100, used / 6 * 100) + '%')
   })
 })

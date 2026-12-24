@@ -16,7 +16,7 @@
 .tr-network-title + span { white-space: nowrap; }
 .tr-total { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
 .tr-sockets { display: flex; gap: 16px; margin-left: auto; }
-.tr-sockets b { margin-left: 4px; font-size: 14px; }
+.tr-sockets b { font-size: 14px; }
 .tr-total strong { font-size: clamp(28px, 7cqi, 36px); font-weight: 600; color: var(--console-ink); letter-spacing: -.04em; line-height: 1.15; }
 .tr-split, .tr-resource div { display: flex; height: 5px; border-radius: 4px; background: var(--console-selected); overflow: hidden; }
 .tr-split i:first-child, .tr-resource i { background: var(--console-download); }
@@ -28,7 +28,7 @@
 .tr-directions > div + div svg { color: var(--console-upload); }
 .tr-directions b { font-size: 17px; line-height: 22px; letter-spacing: -.02em; }
 .tr-directions small { font-size: 12px; }
-.tr-summary-panel footer time { margin-left: auto; }
+.tr-percent { margin-left: auto; white-space: nowrap; }
 .tr-proxy-rate { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--console-muted); font-variant-numeric: tabular-nums; }
 .tr-proxy-rate b { color: var(--console-ink); font-weight: 500; }
 .tr-summary-panel footer { min-height: 44px; border-top: 1px solid var(--console-border); flex-wrap: wrap; gap: 4px 16px; padding: 8px 0; }
@@ -49,7 +49,7 @@
 }
 @container (max-width: 425px) {
   .tr-directions > div { grid-template-columns: 1fr; gap: 3px; }
-  .tr-sockets { width: 100%; }
+  .tr-sockets { gap: 10px; }
   .tr-summary-panel header { min-height: 60px; }
   .tr-resource { grid-template-columns: 48px 1fr auto; gap: 6px; min-height: 44px; }
   .tr-resource small { grid-area: 1 / 2; }
