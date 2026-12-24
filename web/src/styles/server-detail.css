@@ -28,21 +28,38 @@
 .sd-skeleton { pointer-events: none; user-select: none; }
 .sd-skel-bar { display: block; border-radius: 6px; background: color-mix(in srgb, var(--console-border-strong) 42%, var(--console-surface)); animation: sd-skel-pulse 1.5s ease-in-out infinite; }
 @keyframes sd-skel-pulse { 50% { opacity: .48; } }
-.sd-skel-title { width: min(240px, 60vw); height: 30px; border-radius: 7px; }
-.sd-skel-meta { width: min(340px, 78vw); height: 15px; margin-top: 10px; }
+.sd-skel-title { width: min(240px, 60vw); height: 35px; border-radius: 7px; }
+.sd-skeleton .ui-page-title { width: min(440px, 100%); }
+.sd-skeleton .ui-page-meta .sd-skel-bar { height: 1lh; clip-path: inset(3px 0 round 4px); }
 .sd-skel-btn-icon { width: 34px; height: 34px; }
 .sd-skel-btn { width: 84px; height: 34px; }
-.sd-skel-stat-label { width: 56px; height: 13px; }
-.sd-skel-stat-value { width: 112px; height: 24px; margin-top: 8px; }
-.sd-skel-stat-hint { width: 88px; height: 12px; margin-top: 6px; }
-.sd-skel-panel-title { width: 72px; height: 16px; }
-.sd-skel-panel-ctrl { width: 148px; height: 22px; }
-.sd-skel-chart { width: 100%; height: 250px; margin-top: 8px; border-radius: 8px; }
-.sd-skel-pills { width: 176px; height: 32px; border-radius: 8px; }
-.sd-skel-add { width: 96px; height: 34px; }
+.sd-skel-label { width: min(54px, 100%); height: 12px; }
+.sd-skel-value { width: min(88px, 100%); height: 18px; }
+.sd-skel-total { width: 40%; height: clamp(32px, 8cqi, 41px); }
+.sd-skel-panel-title { width: 76px; height: 16px; }
+.sd-skel-panel-ctrl { width: min(124px, 44cqi); height: 14px; }
+.tr-resource .sd-skel-label { width: 36px; }
+.tr-resource b.sd-skel-bar, .tr-resource small.sd-skel-bar { justify-self: end; max-width: 100%; }
+.sd-skeleton .tr-directions .sd-skel-label { height: 18px; clip-path: inset(3px 0 round 4px); }
+.sd-skeleton .tr-directions .sd-skel-value { height: 22px; }
+.sd-skel-chart { opacity: .65; }
+.sd-skeleton .tr-legend-bar .sd-skel-value { width: 126px; }
+@media (prefers-reduced-motion: reduce) {
+  .sd-skel-bar { animation: none; }
+}
+.sd-skel-pills { width: min(300px, 100%); height: var(--app-control-h); border-radius: 8px; }
+.sd-skel-add { width: 96px; height: var(--app-control-h); }
 .sd-skel-table-head { height: 40px; padding: 0 20px; display: flex; align-items: center; gap: 24px; border-bottom: 1px solid var(--console-border); background: var(--console-surface); }
 .sd-skel-table-row { height: 46px; padding: 0 20px; display: flex; align-items: center; gap: 24px; border-bottom: 1px solid var(--console-border); }
 .sd-skel-table-row:last-child { border-bottom: 0; }
 .sd-skel-cell { height: 14px; flex: 1; max-width: 140px; }
 .sd-skel-cell-sm { height: 14px; width: 64px; flex: none; }
 .sd-skel-cell-right { margin-left: auto; width: 84px; height: 14px; flex: none; }
+
+@media (max-width: 767px) {
+  .sd-skel-title { height: 30px; }
+  .sd-skeleton .tr-panel-head:has(+ .tr-legend-bar) { min-height: 28px; }
+  .sd-skel-add { height: 34px; }
+  .sd-skel-table-head, .sd-skel-table-row { gap: 12px; padding: 0 12px; }
+  .sd-skel-cell-sm { width: 15%; }
+}

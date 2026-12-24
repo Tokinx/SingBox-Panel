@@ -122,7 +122,13 @@ function ServerDetailSkeleton() {
       <div className="ui-page-head">
         <div className="ui-page-title">
           <span className="sd-skel-bar sd-skel-title" />
-          <span className="sd-skel-bar sd-skel-meta" />
+          <div className="ui-page-meta">
+            <span className="sd-skel-bar sd-skel-label" />
+            <span className="sd-skel-bar sd-skel-value" />
+            <span className="sd-skel-bar sd-skel-value" />
+            <span className="sd-skel-bar sd-skel-value" />
+            <span className="sd-skel-bar sd-skel-label" />
+          </div>
         </div>
         <div className="ui-page-actions">
           <span className="sd-skel-bar sd-skel-btn-icon" />
@@ -132,23 +138,67 @@ function ServerDetailSkeleton() {
       </div>
 
       <div className="tr-overview">
-        <div className="ui-stats">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="ui-stat">
-              <span className="sd-skel-bar sd-skel-stat-label" />
-              <span className="sd-skel-bar sd-skel-stat-value" />
-              <span className="sd-skel-bar sd-skel-stat-hint" />
+        <div className="tr-grid tr-summary">
+          <section className="ui-card tr-summary-panel">
+            <header>
+              <span className="sd-skel-bar sd-skel-panel-title" />
+              <span className="sd-skel-bar sd-skel-panel-ctrl" />
+            </header>
+            <div className="tr-host-usage">
+              <div className="tr-total">
+                <span className="sd-skel-bar sd-skel-total" />
+                <span className="sd-skel-bar sd-skel-label" />
+                <span className="sd-skel-bar sd-skel-label tr-percent" />
+              </div>
+              <div className="tr-split sd-skel-bar" />
+              <div className="tr-directions">
+                {['download', 'upload'].map(direction => (
+                  <div key={direction}>
+                    <span className="sd-skel-bar sd-skel-label" />
+                    <b className="sd-skel-bar sd-skel-value" />
+                    <small className="sd-skel-bar sd-skel-label" />
+                  </div>
+                ))}
+              </div>
             </div>
-          ))}
+            <footer>
+              <span className="sd-skel-bar sd-skel-panel-ctrl" />
+              <span className="sd-skel-bar sd-skel-panel-ctrl tr-sockets" />
+            </footer>
+          </section>
+          <section className="ui-card tr-summary-panel">
+            <header>
+              <span className="sd-skel-bar sd-skel-panel-title" />
+              <span className="sd-skel-bar sd-skel-panel-ctrl" />
+            </header>
+            <div className="tr-resources">
+              {['cpu', 'memory', 'disk', 'swap'].map(resource => (
+                <div className="tr-resource" key={resource}>
+                  <span className="sd-skel-bar sd-skel-label" />
+                  <div className="sd-skel-bar" />
+                  <b className="sd-skel-bar sd-skel-label" />
+                  <small className="sd-skel-bar sd-skel-panel-ctrl" />
+                </div>
+              ))}
+            </div>
+            <footer>
+              <span className="sd-skel-bar sd-skel-label" />
+              <span className="sd-skel-bar sd-skel-panel-ctrl" />
+            </footer>
+          </section>
         </div>
         <div className="tr-grid">
-          {Array.from({ length: 2 }).map((_, i) => (
-            <section key={i} className="ui-card tr-panel">
+          {['speed', 'history'].map(chart => (
+            <section key={chart} className="ui-card tr-panel">
               <header className="tr-panel-head">
                 <span className="sd-skel-bar sd-skel-panel-title" />
                 <span className="sd-skel-bar sd-skel-panel-ctrl" />
               </header>
-              <span className="sd-skel-bar sd-skel-chart" />
+              <div className={chart === 'speed' ? 'tr-proxy-rate' : 'tr-legend tr-legend-bar'}>
+                <span className="sd-skel-bar sd-skel-value" />
+                <span className="sd-skel-bar sd-skel-value" />
+              </div>
+              <div className="tr-chart sd-skel-bar sd-skel-chart" />
             </section>
           ))}
         </div>
