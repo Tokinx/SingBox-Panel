@@ -73,7 +73,7 @@ describe('live traffic freshness', () => {
     expectRates(false)
 
     const chart = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
-    expect(within(chart).getByText('09:59:15')).toBeTruthy()
+    expect(within(chart).getByText('10:00:00')).toBeTruthy()
     expect(within(chart).getByText('10:00:15')).toBeTruthy()
   })
 
@@ -103,7 +103,7 @@ describe('live traffic freshness', () => {
     advance(3000)
     expectRates(false)
     expect(within(chart).getByText('10:01:03')).toBeTruthy()
-    expect(chart.querySelector('.tr-line-download')!.getAttribute('points')!.split(' ')).toHaveLength(1)
+    expect(chart.querySelector('.tr-line-download')!.getAttribute('points')!.split(' ')).toHaveLength(2)
 
     emit({ ts: SERVER_TS + 63_000 })
     expectRates(true)
@@ -221,7 +221,7 @@ describe('live traffic freshness', () => {
     expect(within(download).getByText('8.00 KB/s')).toBeTruthy()
     expect(network.queryByText(/sing-box/)).toBeNull()
     const history = screen.getByText('历史用量').closest('section')!
-    expect(screen.getByRole('heading', { name: /实时速度.*最近 60 秒/ })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '实时速度' })).toBeTruthy()
     expect(within(history).queryByText(/本期累计/)).toBeNull()
     expect(within(history).queryByText('4.00 KB')).toBeNull()
     expect(within(screen.getByText('CPU').parentElement!).getByText('21.0%')).toBeTruthy()
@@ -705,17 +705,19 @@ describe('historical usage stacked bar chart', () => {
     mockChartWidth(600)
     render(<ServerTraffic serverId={1} />)
     const svg = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
-    const positions = () => svg.querySelector('.tr-line-download')?.getAttribute('points')!
+    const positions = () => svg.querySelector('polyline.tr-line-download')?.getAttribute('points')!
       .split(' ').map(pair => Number(pair.split(',')[0]))
     emit()
+    expect(svg.querySelector('circle.tr-line-download')?.getAttribute('cx')).toBe('574')
     expect(positions()).toEqual([574])
     advance(10_000)
     expect(positions()![0]).toBeCloseTo(574 - 518 / 6)
     for (const ms of [10_000, 59_000, 60_000]) emit({ ts: SERVER_TS + ms })
     expect(positions()![0]).toBe(56)
     emit({ ts: SERVER_TS + 61_000 })
-    expect(positions()).toHaveLength(4)
-    expect(positions()![0]).toBeCloseTo(56 + 518 * 9 / 60)
+    expect(positions()).toHaveLength(5)
+    expect(positions()![0]).toBe(56)
+    expect(positions()![1]).toBeCloseTo(56 + 518 * 9 / 60)
     expect(within(svg).getByText('10:00:01')).toBeTruthy()
     expect(within(svg).getByText('10:01:01')).toBeTruthy()
     advance(15_000)
@@ -726,6 +728,29 @@ describe('historical usage stacked bar chart', () => {
     expect(svg.querySelector('.tr-line-download')).toBeNull()
   })
 
+  it('clips a sparse segment continuously without adding a tooltip sample', () => {
+    mockChartWidth(600)
+    render(<ServerTraffic serverId={1} />)
+    emit({ data: { download_rate: 0 } })
+    for (let seconds = 10; seconds <= 60; seconds += 10) emit({ ts: SERVER_TS + seconds * 1000 })
+    const svg = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
+    const coords = () => svg.querySelector('.tr-line-download')!.getAttribute('points')!
+      .split(' ').map(pair => pair.split(',').map(Number))
+    advance(5000)
+    const [edge, first] = coords()
+    expect(edge).toEqual([56, 117])
+    expect(first[0]).toBeCloseTo(56 + 518 * 5 / 60)
+    expect(svg.querySelector('.tr-area')!.getAttribute('points')).toMatch(/^56,216 56,117 /)
+    fireEvent.mouseMove(svg, { clientX: 56 })
+    expect(svg.querySelector('.tr-tooltip')!.textContent).toContain('10:00:10')
+    advance(100)
+    expect(coords()[1][0]).toBeLessThan(first[0])
+    expect(coords()[0][1]).toBeCloseTo(117 - 1.98)
+    advance(4900)
+    expect(coords()[0]).toEqual([56, 18])
+    expect(coords()).toHaveLength(6)
+  })
+
   it('plots idle and live samples at their actual time spacing', () => {
     mockChartWidth(600)
     render(<ServerTraffic serverId={1} />)
@@ -733,6 +758,8 @@ describe('historical usage stacked bar chart', () => {
     const svg = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
     const [a, b, c] = svg.querySelector('.tr-line-download')!.getAttribute('points')!
       .split(' ').map(pair => Number(pair.split(',')[0]))
+    expect(a).toBe(56)
+    expect(c).toBe(574)
     expect((b - a) / (c - b)).toBeCloseTo(10)
     fireEvent.mouseMove(svg, { clientX: b })
     expect(Number(svg.querySelector('.tr-crosshair')!.getAttribute('x1'))).toBeCloseTo(b)
