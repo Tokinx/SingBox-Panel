@@ -28,11 +28,7 @@ jobs:
           fetch-depth: 0
 
       - name: Validate release tag
-        run: |
-          printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$' || {
-            echo "Invalid release tag" >&2
-            exit 1
-          }
+        run: bash scripts/docker-metadata.sh
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
@@ -67,7 +63,7 @@ jobs:
           VERSION: ${{ env.RELEASE_TAG }}
           CGO_ENABLED: 0
         run: |
-          mkdir -p dist/panel dist/agents
+          mkdir -p dist/panel
           commit="$(git rev-parse HEAD)"
 
           echo "==> panel linux/amd64 (${VERSION})"
@@ -82,21 +78,10 @@ jobs:
             -o dist/panel/singbox-panel-linux-arm64 \
             ./cmd/panel
 
-          AGENT_VER="$(cat cmd/agent/VERSION)"
-          echo "${AGENT_VER}" > dist/agents/VERSION
-          echo "==> agent linux/amd64 (${AGENT_VER})"
-          GOOS=linux GOARCH=amd64 go build \
-            -trimpath -buildvcs=false \
-            -ldflags "-s -w -X main.version=${AGENT_VER}" \
-            -o dist/agents/singbox-panel-agent-linux-amd64 \
-            ./cmd/agent
-
-          echo "==> agent linux/arm64 (${AGENT_VER})"
-          GOOS=linux GOARCH=arm64 go build \
-            -trimpath -buildvcs=false \
-            -ldflags "-s -w -X main.version=${AGENT_VER}" \
-            -o dist/agents/singbox-panel-agent-linux-arm64 \
-            ./cmd/agent
+      - name: Build or reuse Agent package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prepare-agents.py release "$GITHUB_REF"
 
       # 打包必须全部先于校验和计算，否则漏进 checksums.txt 的产物在安装时
       # 会静默跳过校验。
@@ -106,8 +91,6 @@ jobs:
           cp compose.yaml dist/compose.yaml
           image="ghcr.io/${GITHUB_REPOSITORY,,}:${RELEASE_TAG}"
           sed "s|^PANEL_IMAGE=.*|PANEL_IMAGE=${image}|" .env.example > dist/panel.env.example
-          tar -czf "dist/singbox-panel-agents-${RELEASE_TAG}.tar.gz" \
-            -C dist/agents .
           tar -czf "dist/singbox-panel-web-${RELEASE_TAG}.tar.gz" \
             -C web/dist .
 

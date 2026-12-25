@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
       - name: Resolve checked-out commit
         id: revision
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -50,6 +52,11 @@ jobs:
       - name: Verify source for manual publication
         if: github.event_name == 'workflow_dispatch'
         run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 scripts/check-agent.py "$GITHUB_REF_NAME"
+          else
+            python3 scripts/check-agent.py
+          fi
           go test ./...
           go vet ./...
           npm ci --prefix web
@@ -57,6 +64,15 @@ jobs:
           npm run typecheck --prefix web
           npm run build --prefix web
 
+      - name: Prepare Docker Agent binaries
+        id: agents
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/prepare-agents.py docker "$GITHUB_REF"
+          if [[ -d dist/agents ]]; then
+            echo "context=agentbins=./dist/agents" >> "$GITHUB_OUTPUT"
+          fi
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
       - name: Set up Docker Buildx
@@ -65,6 +81,7 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
+          build-contexts: ${{ steps.agents.outputs.context }}
           load: true
           platforms: linux/amd64
           tags: singbox-panel:docker-test
@@ -85,6 +102,7 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
+          build-contexts: ${{ steps.agents.outputs.context }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

@@ -12,6 +12,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
+FROM backend AS panelbuild
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -20,8 +21,10 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
     -o /out/singbox-panel ./cmd/panel
+
 # Every panel serves both architectures, regardless of its own architecture.
-# Agents still install as native systemd services on their target VPSes.
+# Local builds compile from source. CI overrides agentbins with verified release files.
+FROM backend AS agentbuild
 RUN --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out/agents && cp cmd/agent/VERSION /out/agents/VERSION && \
     for arch in amd64 arm64; do \
@@ -30,13 +33,16 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
         -o /out/agents/singbox-panel-agent-linux-$arch ./cmd/agent || exit 1; \
     done
 
+FROM scratch AS agentbins
+COPY --from=agentbuild /out/agents/ /
+
 FROM alpine:3.23 AS runtime
 RUN apk add --no-cache ca-certificates && \
     addgroup -g 10001 panel && adduser -D -H -u 10001 -G panel panel && \
     mkdir -p /app/data && chown 10001:10001 /app/data
 WORKDIR /app
-COPY --from=backend /out/singbox-panel /usr/local/bin/singbox-panel
-COPY --from=backend /out/agents/ /app/agents/
+COPY --from=panelbuild /out/singbox-panel /usr/local/bin/singbox-panel
+COPY --from=agentbins / /app/agents/
 COPY --from=web /src/web/dist/ /app/web/
 ENV SINGBOX_PANEL_DEPLOYMENT=docker \
     SINGBOX_PANEL_LISTEN=:8080 \
