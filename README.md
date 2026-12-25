@@ -16,7 +16,7 @@ curl -fsSL https://github.com/Tokinx/SingBox-Panel/releases/latest/download/inst
 
 节点 Agent 支持 Linux amd64/arm64 的 systemd 节点，也支持 Alpine Linux 的 OpenRC。面板生成的安装命令是一行 `curl … | sh -s -- <一次性码>`：以普通账号执行时，脚本会自行通过 `sudo` 或 `doas` 提权；在无 `curl` 的极简系统（如最小 Alpine）上可先安装 `curl` 或将命令开头的 `curl -fsSL` 替换为 `wget -qO-`，脚本后续仍会自动补齐 `curl` 依赖并为 Agent、sing-box 服务及面板日志读取配置 OpenRC。在 Alpine 节点通过「官方脚本」安装或升级 sing-box 时，Alpine 3.23+（`apk-tools 3.x`）使用上游官方 `.apk`，Alpine 3.22 及更早版本自动回退安装上游 GitHub Release 官方 `musl.tar.gz` 静态二进制；若二进制发生变更且服务正在运行，升级后会自动重启 sing-box 进程。
 
-面板升级重启后，在线 Agent 会重连，离线节点会在下次上线时检查版本。面板只自动升级版本号低于随包 `agents/VERSION` 的 Agent，每次最多同时升级 4 个节点。Agent 重启后会重新获取面板保存的配置，尚未托管的节点保留本地配置。此流程不会升级 sing-box 内核。
+面板和 Agent 独立版本管理。仅更新面板时，已运行随包 Agent 版本的节点无需同步。面板升级重启后，在线 Agent 会重连，离线节点会在下次上线时检查版本。面板只自动升级版本号低于随包 `agents/VERSION` 的 Agent，每次最多同时升级 4 个节点。Agent 重启后会重新获取面板保存的配置，尚未托管的节点保留本地配置。此流程不会升级 sing-box 内核。
 
 自动升级命令失败后仍会下发托管配置，并在 1 分钟、2 分钟后依次重试升级。同一面板进程内，同一节点对同一目标版本最多尝试 3 次。Agent 已接受升级后即使回滚也不会循环升级。版本未知、需要降级或同版本修复时，可手动使用「同步 Agent」。不支持自更新的旧 Agent 需重新执行一次安装命令。
 

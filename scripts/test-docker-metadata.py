@@ -17,7 +17,8 @@ class DockerMetadataTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             (root / "cmd/agent").mkdir(parents=True)
-            (root / "cmd/agent/VERSION").write_text(version + "\n")
+            (root / "cmd/agent/VERSION").write_text("v1.2.0\n")
+            (root / "Makefile").write_text("VERSION ?= " + version + "\n")
             output = root / "outputs"
             env = dict(os.environ, GITHUB_REF=ref, GITHUB_SHA=SHA, GITHUB_EVENT_NAME=event,
                        GITHUB_REPOSITORY=repository, GITHUB_OUTPUT=str(output))
@@ -67,7 +68,7 @@ class DockerMetadataTest(unittest.TestCase):
             with self.subTest(ref=ref):
                 self.assertEqual(self.metadata(ref, succeeds=False), "")
 
-    def test_release_must_match_agent_version(self):
+    def test_release_must_match_panel_version(self):
         self.assertEqual(self.metadata("refs/tags/v1.2.4", succeeds=False), "")
 
     def test_fork_uses_its_own_registry_namespace(self):

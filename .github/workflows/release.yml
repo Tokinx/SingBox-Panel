@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - name: Validate release tag
         run: |
@@ -48,6 +50,7 @@ jobs:
       # 发版前先跑测试：标签一旦推上去就无法收回，构建失败好过发出坏包。
       - name: Test backend
         run: |
+          python3 scripts/check-agent.py "$RELEASE_TAG"
           go test ./...
           go vet ./...
 
@@ -80,7 +83,6 @@ jobs:
             ./cmd/panel
 
           AGENT_VER="$(cat cmd/agent/VERSION)"
-          test "$AGENT_VER" = "$VERSION" || { echo 'Panel and Agent release versions must match' >&2; exit 1; }
           echo "${AGENT_VER}" > dist/agents/VERSION
           echo "==> agent linux/amd64 (${AGENT_VER})"
           GOOS=linux GOARCH=amd64 go build \
