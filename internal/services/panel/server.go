@@ -63,6 +63,9 @@ type App struct {
 	userAccessMu      sync.Mutex
 	ipLocationsOnce   sync.Once
 	ipLocations       *ipLocationService
+
+	agentUpdateSlots    chan struct{}
+	agentUpdateAttempts sync.Map // server ID -> agentUpdateAttempt, serialized by lockServerOperation
 }
 
 // SetVersion records the running panel version (set from main via ldflags) so
@@ -98,16 +101,12 @@ func NewApp(cfg config.PanelConfig, db *gorm.DB) *App {
 		wsLimiter:           newWSHandshakeLimiter(),
 		oneDrivePending:     make(map[string]oneDriveDeviceSession),
 		agentInstallCodes:   make(map[string]agentInstallCode),
+		agentUpdateSlots:    make(chan struct{}, 4),
 		agentArtifacts:      make(map[string]agentArtifactChecksum),
 		logSessions:         make(map[uint]map[string]logSessionLease),
 		serverOperations:    newKeyedMutex[uint](),
 	}
-	hub.AfterRegister = func(serverID uint) {
-		// onRegister runs in the Agent read pump. Every command that waits for a
-		// result must run asynchronously so that pump can receive the response.
-		go orch.PushConfigIfManaged(serverID)
-		go a.resumeLogStream(serverID)
-	}
+	hub.AfterRegister = a.afterAgentRegister
 	hub.AfterRoutingAddressChange = func(serverID uint) {
 		go a.refreshManagedInboundReferences(serverID)
 	}

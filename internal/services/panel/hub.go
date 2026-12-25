@@ -40,7 +40,7 @@ type Hub struct {
 
 	// AfterRegister, if set, runs when an agent (re)registers — used to push the
 	// latest config so a reconnecting server converges automatically.
-	AfterRegister func(serverID uint)
+	AfterRegister func(*agentConn, protocol.RegisterEvt)
 	// AfterRoutingAddressChange refreshes peers using this server as an outbound.
 	AfterRoutingAddressChange func(serverID uint)
 	// AfterStatsCapabilityChange, if set, runs when a heartbeat reports a
@@ -500,7 +500,7 @@ func (h *Hub) onRegister(ac *agentConn, e protocol.RegisterEvt) {
 		h.AfterRoutingAddressChange(serverID)
 	}
 	if h.AfterRegister != nil {
-		h.AfterRegister(serverID)
+		h.AfterRegister(ac, e)
 	}
 }
 
