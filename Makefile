@@ -1,4 +1,4 @@
-VERSION ?= v1.4.2
+VERSION ?= v1.4.3
 COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
 AGENT_VERSION ?= $(shell cat cmd/agent/VERSION)
 PANEL_LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
