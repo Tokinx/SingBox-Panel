@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"time"
 
@@ -198,7 +199,8 @@ func summaryDelta(old, next *serversSummary) gin.H {
 	order := []uint{}
 	for _, r := range next.Servers {
 		order = append(order, r.ID)
-		if before[r.ID] != r {
+		// Optional host metrics may be newly allocated but unchanged in value.
+		if prev := before[r.ID]; prev != r && !reflect.DeepEqual(prev, r) {
 			changed = append(changed, r)
 		}
 	}

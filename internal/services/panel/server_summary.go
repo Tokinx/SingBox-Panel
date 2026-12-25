@@ -2,7 +2,11 @@ package panel
 
 import (
 	"context"
+	"time"
+
 	"github.com/tokinx/singbox-panel/internal/domain/model"
+	"github.com/tokinx/singbox-panel/internal/domain/protocol"
+	"gorm.io/gorm"
 )
 
 type serverSummary struct {
@@ -33,7 +37,11 @@ type serverSummary struct {
 	TrafficAvailable     bool    `json:"traffic_available"`
 	TrafficUploadRate    uint64  `json:"traffic_upload_rate"`
 	TrafficDownloadRate  uint64  `json:"traffic_download_rate"`
+
+	CPUPercent *float64                 `json:"cpu_percent,omitempty"`
+	HostCycle  *protocol.InterfaceBytes `json:"host_cycle,omitempty"`
 }
+
 type serversSummary struct {
 	Servers            []serverSummary `json:"servers"`
 	UsersTotal         int64           `json:"users_total"`
@@ -55,6 +63,7 @@ func (a *App) serversSummary(ctx context.Context) (out serversSummary, err error
 	out.LatestAgentVersion = a.latestAgentVersion()
 	releases := getLatestSingboxReleases()
 	out.Servers = make([]serverSummary, len(rows))
+	now := time.Now().UTC()
 	for i, r := range rows {
 		a.hub.applyLiveMetrics(&r)
 		r.Online = a.hub.IsOnline(r.ID)
@@ -98,5 +107,54 @@ func (a *App) serversSummary(ctx context.Context) (out serversSummary, err error
 			TrafficDownloadRate:  r.TrafficDownloadRate,
 		}
 	}
+	err = a.fillSummaryUsage(db, out.Servers, now)
 	return
+}
+
+// Prefer unflushed host counters. Read only daily totals for missing or stale
+// snapshots in one batch, applying each server's own UTC reset boundary.
+func (a *App) fillSummaryUsage(db *gorm.DB, servers []serverSummary, now time.Time) error {
+	type pending struct {
+		row   *serverSummary
+		start time.Time
+	}
+	missing := make(map[uint]pending)
+	var ids []uint
+	earliest := now
+	for i := range servers {
+		s := &servers[i]
+		start, _ := trafficCycleBounds(now, s.TrafficResetDay)
+		if host := a.hub.currentHost(s.ID, now); s.Online && host != nil {
+			s.CPUPercent = host.CPUPercent
+			if c := host.Cycle; c != nil && c.Start.Equal(start) && c.Host != nil {
+				s.HostCycle = c.Host
+				continue
+			}
+		}
+		if start.Before(earliest) {
+			earliest = start
+		}
+		missing[s.ID] = pending{s, start}
+		ids = append(ids, s.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var days []model.HostTrafficDay
+	if err := db.Select("server_id", "bucket", "upload", "download").
+		Where("server_id IN ? AND bucket >= ? AND bucket <= ?", ids, earliest, now).Find(&days).Error; err != nil {
+		return err
+	}
+	for _, day := range days {
+		target := missing[day.ServerID]
+		if day.Bucket.Before(target.start) {
+			continue
+		}
+		if target.row.HostCycle == nil {
+			target.row.HostCycle = &protocol.InterfaceBytes{}
+		}
+		target.row.HostCycle.Upload += day.Upload
+		target.row.HostCycle.Download += day.Download
+	}
+	return nil
 }

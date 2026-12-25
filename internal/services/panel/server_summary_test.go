@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tokinx/singbox-panel/internal/domain/model"
+	"github.com/tokinx/singbox-panel/internal/domain/protocol"
 	"gorm.io/gorm"
 )
 
@@ -63,8 +64,47 @@ func TestServersSummaryBudget(t *testing.T) {
 			}
 			continue
 		}
-		if counter.queries != 3 || w.Body.Len() > 30000 || len(out.Servers[0]) != 27 || out.Servers[0]["traffic_mode"] != "both" || out.Servers[0]["traffic_quota"] != float64(0) || out.Servers[0]["expires_on"] != "2028-02-29" || out.Users != 2 || out.Servers[0]["traffic_upload_rate"] != float64(0) {
+		if counter.queries != 4 || w.Body.Len() > 30000 || len(out.Servers[0]) != 27 || out.Servers[0]["traffic_mode"] != "both" || out.Servers[0]["traffic_quota"] != float64(0) || out.Servers[0]["expires_on"] != "2028-02-29" || out.Users != 2 || out.Servers[0]["traffic_upload_rate"] != float64(0) {
 			t.Fatal(out.Users, out.Servers[0])
 		}
+	}
+}
+
+func TestSummaryUsage(t *testing.T) {
+	db := testDB(t)
+	a := &App{db: db, hub: NewHub(db)}
+	now := time.Date(2028, 2, 29, 12, 0, 0, 0, time.UTC)
+	day := now.Truncate(24 * time.Hour)
+	if err := db.Create(&[]model.HostTrafficDay{
+		{ServerID: 1, Bucket: day, Upload: 3},
+		{ServerID: 2, Bucket: day.AddDate(0, 0, -1), Upload: 99},
+		{ServerID: 2, Bucket: day, Download: 7},
+		{ServerID: 3, Bucket: day, Upload: 0},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cpu := 0.0
+	live := &hostStatus{SampleAt: now, HostMetrics: protocol.HostMetrics{CPUPercent: &cpu}, Cycle: &serverCycle{Start: day, Host: &protocol.InterfaceBytes{Upload: 42}}}
+	a.hub.conns[1] = &agentConn{serverID: 1, host: live}
+	a.hub.conns[4] = &agentConn{serverID: 4, host: &hostStatus{SampleAt: now.Add(-time.Minute), HostMetrics: live.HostMetrics}}
+	read := func() *serversSummary {
+		rows := []serverSummary{{ID: 1, Online: true, TrafficResetDay: 31}, {ID: 2, TrafficResetDay: 29}, {ID: 3}, {ID: 4, Online: true}}
+		if err := a.fillSummaryUsage(db, rows, now); err != nil {
+			t.Fatal(err)
+		}
+		return &serversSummary{Servers: rows}
+	}
+	first := read()
+	rows := first.Servers
+	if rows[0].CPUPercent == nil || *rows[0].CPUPercent != 0 || rows[0].HostCycle.Upload != 42 || rows[1].HostCycle.Download != 7 || rows[1].HostCycle.Upload != 0 || rows[2].HostCycle == nil || rows[3].HostCycle != nil || rows[3].CPUPercent != nil {
+		t.Fatalf("unexpected summary: %+v", rows)
+	}
+	if summaryDelta(first, read()) != nil {
+		t.Fatal("unchanged snapshot emitted a delta")
+	}
+	live.Cycle.Start = day.AddDate(0, 0, -1)
+	next := read()
+	if next.Servers[0].HostCycle.Upload != 3 || summaryDelta(first, next) == nil {
+		t.Fatal("stale cycle did not fall back to saved usage")
 	}
 }
