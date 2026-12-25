@@ -73,7 +73,7 @@ describe('live traffic freshness', () => {
     expectRates(false)
 
     const chart = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
-    expect(within(chart).getByText('10:00:00')).toBeTruthy()
+    expect(within(chart).getByText('09:59:15')).toBeTruthy()
     expect(within(chart).getByText('10:00:15')).toBeTruthy()
   })
 
@@ -98,11 +98,12 @@ describe('live traffic freshness', () => {
     expectRates(false)
     const chart = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
     expect(within(chart).getByText('10:01:00')).toBeTruthy()
-    const zeroLine = chart.querySelector('.tr-line-download')!.getAttribute('points')
+    expect(chart.querySelector('.tr-line-download')!.getAttribute('points')!.split(' ')).toHaveLength(2)
 
     advance(3000)
     expectRates(false)
-    expect(chart.querySelector('.tr-line-download')!.getAttribute('points')).toBe(zeroLine)
+    expect(within(chart).getByText('10:01:03')).toBeTruthy()
+    expect(chart.querySelector('.tr-line-download')!.getAttribute('points')!.split(' ')).toHaveLength(1)
 
     emit({ ts: SERVER_TS + 63_000 })
     expectRates(true)
@@ -220,7 +221,7 @@ describe('live traffic freshness', () => {
     expect(within(download).getByText('8.00 KB/s')).toBeTruthy()
     expect(network.queryByText(/sing-box/)).toBeNull()
     const history = screen.getByText('历史用量').closest('section')!
-    expect(screen.getByRole('heading', { name: '实时速度' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /实时速度.*最近 60 秒/ })).toBeTruthy()
     expect(within(history).queryByText(/本期累计/)).toBeNull()
     expect(within(history).queryByText('4.00 KB')).toBeNull()
     expect(within(screen.getByText('CPU').parentElement!).getByText('21.0%')).toBeTruthy()
@@ -684,6 +685,45 @@ describe('historical usage stacked bar chart', () => {
     expect(svg.querySelector('.tr-tooltip')).toBeTruthy()
     dispatchTouch(svg, 'touchcancel')
     expect(svg.querySelector('.tr-tooltip')).toBeNull()
+  })
+
+  it('bounds long-running one-second updates to the current minute including both endpoints', () => {
+    mockChartWidth(600)
+    render(<ServerTraffic serverId={1} />)
+    act(() => {
+      for (let i = 0; i <= 600; i++) {
+        onTraffic({ kind: 'traffic', ts: SERVER_TS + i * 1000, age_ms: 0, data: rates })
+      }
+    })
+    const svg = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
+    expect(svg.querySelector('.tr-line-download')!.getAttribute('points')!.split(' ')).toHaveLength(61)
+    expect(within(svg).getByText('10:09:00')).toBeTruthy()
+    expect(within(svg).getByText('10:10:00')).toBeTruthy()
+  })
+
+  it('slides a fixed minute across mixed sample intervals and clears stalled data', () => {
+    mockChartWidth(600)
+    render(<ServerTraffic serverId={1} />)
+    const svg = screen.getByRole('img', { name: '上传下载实时速度趋势图' })
+    const positions = () => svg.querySelector('.tr-line-download')?.getAttribute('points')!
+      .split(' ').map(pair => Number(pair.split(',')[0]))
+    emit()
+    expect(positions()).toEqual([574])
+    advance(10_000)
+    expect(positions()![0]).toBeCloseTo(574 - 518 / 6)
+    for (const ms of [10_000, 59_000, 60_000]) emit({ ts: SERVER_TS + ms })
+    expect(positions()![0]).toBe(56)
+    emit({ ts: SERVER_TS + 61_000 })
+    expect(positions()).toHaveLength(4)
+    expect(positions()![0]).toBeCloseTo(56 + 518 * 9 / 60)
+    expect(within(svg).getByText('10:00:01')).toBeTruthy()
+    expect(within(svg).getByText('10:01:01')).toBeTruthy()
+    advance(15_000)
+    expectRates(false)
+    advance(61_000)
+    expect(svg.querySelector('.tr-line-download')).toBeNull()
+    emit({ age_ms: 120_000 })
+    expect(svg.querySelector('.tr-line-download')).toBeNull()
   })
 
   it('plots idle and live samples at their actual time spacing', () => {
