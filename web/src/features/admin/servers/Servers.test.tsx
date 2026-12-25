@@ -93,6 +93,33 @@ describe('server remarks', () => {
     await waitFor(() => expect(updateServer).toHaveBeenCalledWith(2, expect.objectContaining({ expires_on: '2028-02-29', traffic_reset_day: 29 })))
   })
 
+  it('shows live CPU, memory and billed host bytes independently of proxy rates', async () => {
+    const online = { ...server, online: true, cpu_percent: 0, mem_used: 3, mem_total: 4,
+      host_cycle: { upload: 6, download: 8 }, traffic_mode: 'max' as const, traffic_quota: 10 }
+    const offline = { ...online, id: 3, name: 'Tokyo', online: false, traffic_quota: 0 }
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([online, offline]))
+    render(<MemoryRouter><Servers /></MemoryRouter>)
+    const row = (await screen.findByText('Frankfurt')).closest('.srv-row')!
+    expect(row.querySelector('.srv-dot')?.getAttribute('aria-label')).toBe('在线')
+    expect(Array.from(row.querySelectorAll('.srv-value'), el => el.textContent)).toEqual(['0%', '75%', '8 B / 10 B'])
+    expect(Array.from(row.querySelectorAll<HTMLElement>('.srv-track > span'), el => el.style.width)).toEqual(['0%', '75%', '80%'])
+    const other = screen.getByText('Tokyo').closest('.srv-row')!
+    expect(other.querySelector('.srv-dot')?.getAttribute('aria-label')).toBe('离线')
+    expect(Array.from(other.querySelectorAll('.srv-value'), el => el.textContent)).toEqual(['—', '—', '8 B / 不限'])
+    expect(other.querySelector('.srv-track.is-unlimited')).toBeTruthy()
+  })
+
+  it('distinguishes unreported metrics from measured zero and caps over-quota bars', async () => {
+    const missing = { ...server, online: true, traffic_quota: 5 }
+    const over = { ...missing, id: 3, name: 'Tokyo', host_cycle: { upload: 4, download: 4 } }
+    vi.mocked(getServersSummary).mockResolvedValue(metadata([missing, over]))
+    render(<MemoryRouter><Servers /></MemoryRouter>)
+    const row = (await screen.findByText('Frankfurt')).closest('.srv-row')!
+    expect(Array.from(row.querySelectorAll('.srv-value'), el => el.textContent)).toEqual(['—', '—', '— / 5 B'])
+    expect(row.querySelector('.srv-track')).toBeNull()
+    expect(screen.getByText('Tokyo').closest('.srv-row')!.querySelector<HTMLElement>('.srv-track > span')?.style.width).toBe('100%')
+  })
+
   it('never shows an inbound count in the server list', async () => {
     const serverWithInbounds = {
       ...server,

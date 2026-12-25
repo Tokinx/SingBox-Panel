@@ -6,6 +6,7 @@ import { formatBytes, formatDuration } from '../../../util'
 import { useServerLive } from '../../../realtime/adminLive'
 import type { SSEMessage } from '../../../useSSE'
 import { TooltipProvider } from '../../../components/ui/tooltip'
+import { billedBytes } from './hostUsage'
 import { ServerAddressTags } from './ServerAddressTags'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import '../../../styles/traffic-logs.css'
@@ -654,8 +655,7 @@ export function HostUsage({ server, cycle, host }: {
   const bytes = cycle?.host
   const download = bytes?.download ?? 0
   const upload = bytes?.upload ?? 0
-  const mode = server?.traffic_mode ?? 'both'
-  const used = { both: download + upload, upload, download, max: Math.max(upload, download) }[mode]
+  const used = bytes ? billedBytes(bytes, server?.traffic_mode) : 0
   const resetDay = cycle?.next.slice(0, 10)
   // Billing dates start at UTC midnight, regardless of the browser's timezone.
   const daysLeft = resetDay ? Math.ceil((Date.parse(resetDay) - Date.now()) / 86_400_000) : 0

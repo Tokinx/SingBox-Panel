@@ -8,13 +8,52 @@ import type { ServerSummary as Server } from '../../../types'
 import { TooltipProvider } from '../../../components/ui/tooltip'
 import { formatBytes } from '../../../util'
 import { RequestState } from '../../../components/RequestState'
-import { PageHeader, Pills, Stats, Status } from '../../../ui/Page'
+import { PageHeader, Pills, Stats } from '../../../ui/Page'
+import { billedBytes } from './hostUsage'
 import { ServerAddressTags } from './ServerAddressTags'
 import { ServerEditModal, isAlpineOS, normalizeServerFormValues, serverFormInitialValues } from './ServerDialogs'
 import '../../../styles/servers.css'
 import { MODAL_MD, MODAL_SM } from '../../../ui/modal'
 
 const rate = (n: number) => `${formatBytes(n)}/s`
+
+const compactBytes = (n: number) => formatBytes(n).replace(/\.00 /, ' ')
+
+function UsageCell({ label, percent, value, unlimited = false }: {
+  label: string
+  percent?: number
+  value: React.ReactNode
+  unlimited?: boolean
+}) {
+  return (
+    <div className="srv-usage">
+      <span className="srv-label">{label}</span>
+      <span className="srv-value">{value}</span>
+      {unlimited ? <span className="srv-track is-unlimited" aria-hidden="true" /> : percent != null && (
+        <span className="srv-track" aria-hidden="true">
+          <span style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+        </span>
+      )}
+    </div>
+  )
+}
+
+function ServerUsage({ server: s }: { server: Server }) {
+  const cpu = s.online ? s.cpu_percent : undefined
+  const memory = s.online && s.mem_total ? Math.round(s.mem_used / s.mem_total * 100) : undefined
+  const used = s.host_cycle ? billedBytes(s.host_cycle, s.traffic_mode) : undefined
+  const quota = s.traffic_quota ?? 0
+  return <>
+    <UsageCell label="CPU" percent={cpu} value={cpu == null ? '—' : `${Number(cpu.toFixed(1))}%`} />
+    <UsageCell label="内存" percent={memory} value={memory == null ? '—' : `${memory}%`} />
+    <UsageCell
+      label="本周期流量"
+      percent={used != null && quota > 0 ? used / quota * 100 : undefined}
+      unlimited={quota === 0}
+      value={<>{used == null ? '—' : compactBytes(used)}<span className="srv-quota"> / {quota ? compactBytes(quota) : '不限'}</span></>}
+    />
+  </>
+}
 
 export default function Servers() {
   const nav = useNavigate()
@@ -359,8 +398,12 @@ export default function Servers() {
       <RequestState loading={loading} error={loadError} hasData={servers.length > 0} empty={!loading && !loadError && servers.length === 0} emptyDescription="暂无服务器" onRetry={() => load()}>
       <TooltipProvider delayDuration={150}>
       <div className="srv-list" role="list">
+        <div className="srv-head" aria-hidden="true">
+          <span /><span>服务器</span><span>CPU</span><span>内存</span><span>本周期流量</span>
+          <span>实时速率</span><span className="srv-version">版本</span><span>操作</span>
+        </div>
         {shown.map((s) => {
-          const memPct = s.mem_total ? Math.round((s.mem_used / s.mem_total) * 100) : null
+          const status = s.online ? '在线' : '离线'
           const position = servers.findIndex((item) => item.id === s.id)
           const dropClass = dropTarget?.id === s.id ? (dropTarget.after ? ' is-drop-after' : ' is-drop-before') : ''
           return (
@@ -418,23 +461,20 @@ export default function Servers() {
                 <GripVertical />
               </span>
               <div className="srv-name">
+                <span className="srv-dot" role="img" aria-label={status} title={status} />
                 <a href={`/admin/servers/${s.id}`} onClick={(e) => { e.preventDefault(); open_(s) }}>{s.name}</a>
                 <ServerAddressTags server={s} empty={<span className="srv-addr-empty">未设置地址</span>} />
                 {s.expires_on && <span className="srv-remark">{s.expires_on} 到期</span>}
                 {s.remark?.trim() && <span className="srv-remark" title={s.remark}>{s.remark}</span>}
               </div>
-              <div className="srv-status"><Status tone={s.online ? 'ok' : 'off'}>{s.online ? '在线' : '离线'}</Status></div>
-              <div className="srv-version">
-                <span>{s.singbox_installed ? `sing-box ${s.singbox_version || ''}` : '未安装 sing-box'}{s.singbox_has_update && <i className="srv-up" title={`可升级至 ${s.singbox_latest_version || ''}`}>↑</i>}</span>
-                <small>Agent {s.agent_version || '—'}{s.online && s.agent_has_update && <i className="srv-up" title={`同步至 ${s.agent_latest_version || latestAgentVer}`}>↑</i>}</small>
-              </div>
-              <div className="srv-load">
-                <span className="srv-label">负载 / 内存</span>
-                <span>{s.online ? s.load1.toFixed(2) : '—'}<span className="faint"> · </span><span className={memPct !== null && s.online && memPct >= 85 ? 'srv-hot' : undefined}>{s.online && memPct !== null ? `${memPct}%` : '—'}</span></span>
-              </div>
+              <ServerUsage server={s} />
               <div className="srv-rate mono">
                 <span>↓ {s.online && s.traffic_available ? rate(s.traffic_download_rate ?? 0) : '—'}</span>
                 <span className="faint">↑ {s.online && s.traffic_available ? rate(s.traffic_upload_rate ?? 0) : '—'}</span>
+              </div>
+              <div className="srv-version">
+                <span>{s.singbox_installed ? `sing-box ${s.singbox_version || ''}` : '未安装 sing-box'}{s.singbox_has_update && <i className="srv-up" title={`可升级至 ${s.singbox_latest_version || ''}`}>↑</i>}</span>
+                <small>Agent {s.agent_version || '—'}{s.online && s.agent_has_update && <i className="srv-up" title={`同步至 ${s.agent_latest_version || latestAgentVer}`}>↑</i>}</small>
               </div>
               <div className="ui-row-actions">
                 <Button size="small" type="text" icon={<Pencil />} aria-label={`编辑 ${s.name}`} onClick={() => openEdit(s)} />
